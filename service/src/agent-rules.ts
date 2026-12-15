@@ -1,0 +1,81 @@
+// Turns without the AI: no API key, the monthly budget used up, or the API failing.
+// Cards come straight from the app's attention list, so the panel keeps working.
+import type { AttentionItem, AttentionList, Emit, Trigger } from "./contract";
+import { LIMITS, openProposals, registerProposals, type ProposalInput, type ProposalStore } from "./proposals";
+
+export type RulesReason = "no_ai" | "budget" | "error";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const clip = (s: string, max: number) => ([...s].length <= max ? s : [...s].slice(0, max - 1).join("") + "…");
+
+async function say(emit: Emit, text: string, typingMs: number): Promise<void> {
+  if (typingMs <= 0) return void emit({ type: "text", text });
+  for (const ch of text) {
+    emit({ type: "text", text: ch });
+    await sleep(typingMs);
+  }
+}
+
+function toProposal(item: AttentionItem): ProposalInput {
+  const options: ProposalInput["options"] = item.suggested_actions.slice(0, LIMITS.options).map((a) =>
+    a.action === "open_page"
+      ? { label: clip(a.label, LIMITS.label), action: "open_page", page: String(a.params?.page ?? item.page ?? "") }
+      : { label: clip(a.label, LIMITS.label), action: a.action, params: a.params ?? {} },
+  );
+  if (item.page && options.length < LIMITS.options && !options.some((o) => o.action === "open_page")) {
+    options.push({ label: "画面を開く", action: "open_page", page: item.page });
+  }
+  return { kind: item.id, title: clip(item.title, LIMITS.title), summary: clip(item.facts || item.title, LIMITS.summary), priority: item.priority, options };
+}
+
+export async function runRulesTurn(ctx: {
+  trigger: Trigger;
+  userName: string;
+  attention: () => Promise<AttentionList>;
+  store: ProposalStore;
+  emit: Emit;
+  reason: RulesReason;
+  helpUrl?: string;
+  /** Delay per character when "typing". Tests pass 0. */
+  typingMs?: number;
+}): Promise<void> {
+  const { trigger, emit, store } = ctx;
+  const typing = ctx.typingMs ?? 18;
+  emit({ type: "mode", mode: "rules" });
+  if (ctx.reason === "budget") emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
+
+  // Items already turned into a card are not shown again: at login only open
+  // cards count (a new login may show a dismissed item again); during a session
+  // every card counts, so a dismissed item does not come back on the next event.
+  const freshItems = async (scope: "open" | "all") => {
+    const shown = new Set((scope === "open" ? openProposals(store) : [...store.proposals.values()]).map((p) => p.kind));
+    const { items } = await ctx.attention();
+    return items.filter((i) => !shown.has(i.id)).slice(0, LIMITS.proposals);
+  };
+  const show = (items: AttentionItem[]) => emit({ type: "proposals", proposals: registerProposals(store, items.map(toProposal), Date.now()) });
+
+  switch (trigger.kind) {
+    case "login": {
+      const items = await freshItems("open");
+      if (!items.length) return say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことはありません。`, typing);
+      await say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことが${items.length}件あります。急ぎのものから順にお見せします。`, typing);
+      return show(items);
+    }
+    case "action_result": {
+      const remaining = openProposals(store).length;
+      if (remaining === 0) return say(emit, "反映しました。対応事項は以上です。お疲れさまでした。", typing);
+      return say(emit, `反映しました。残り${remaining}件です。`, typing);
+    }
+    case "external_event": {
+      const items = await freshItems("all");
+      if (!items.length) return emit({ type: "silent" });
+      await say(emit, `${trigger.text.replace(/。$/, "")}。確認をお願いします。`, typing);
+      return show(items);
+    }
+    case "user_message": {
+      const help = ctx.helpUrl ? `ヘルプセンター（${ctx.helpUrl}）をご覧ください。` : "ヘルプセンターをご覧ください。";
+      if (ctx.reason === "budget") return say(emit, `今月のAI利用枠を使い切ったため、質問にはお答えできません。${help}`, typing);
+      return say(emit, "いまはAIに接続していないため、自由な質問にはお答えできません。AIに接続すると、ヘルプ記事と画面のデータをもとにお答えします。", typing);
+    }
+  }
+}
