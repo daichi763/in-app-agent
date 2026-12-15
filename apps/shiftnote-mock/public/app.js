@@ -1,0 +1,145 @@
+// ダッシュボード側。データの表示だけを担当する。
+// ミモ（index.html の mimo.v1.js）とは window のイベント2つでつながる。
+
+const PAGE_TITLES = { dashboard: "ダッシュボード", attendance: "勤怠", shifts: "シフト", reports: "日報", employees: "従業員" };
+const view = document.getElementById("view");
+let state = null;
+let page = location.hash.slice(1) || "dashboard";
+if (!PAGE_TITLES[page]) page = "dashboard";
+
+const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function render(prevKpis) {
+  document.getElementById("page-title").textContent = PAGE_TITLES[page];
+  document.body.dataset.mimoPage = PAGE_TITLES[page]; // ミモが「表示中の画面」として読む
+  document.getElementById("today").textContent = `${state.today.slice(0, 4)}年${md(state.today).replace("/", "月")}日（火）`;
+  document.getElementById("avatar").textContent = state.user.name.slice(0, 1);
+  document.getElementById("store-name").textContent = state.company;
+  document.querySelectorAll(".sidebar nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
+  document.querySelectorAll("[data-kpi]").forEach((el) => (el.textContent = state.kpis[el.dataset.kpi] || ""));
+  view.innerHTML = PAGES[page]();
+  if (prevKpis) {
+    for (const key of Object.keys(state.kpis)) {
+      if (prevKpis[key] !== state.kpis[key]) view.querySelector(`[data-kpi-card="${key}"] .kpi-value`)?.classList.add("changed");
+    }
+  }
+}
+
+const PAGES = {
+  dashboard() {
+    const k = state.kpis;
+    const kpi = (key, label, value, unit, note, attn) => `
+      <div class="kpi ${attn ? "attn" : ""}" data-kpi-card="${key}">
+        <div class="kpi-label">${label}</div>
+        <div class="kpi-value">${value}<small>${unit}</small></div>
+        <div class="kpi-note">${note}</div>
+      </div>`;
+    return `
+      <div class="kpis">
+        ${kpi("pendingCorrections", "打刻修正の承認待ち", k.pendingCorrections, "件", "勤怠 › 承認待ち", k.pendingCorrections > 0)}
+        ${kpi("shiftGaps", "明日のシフト欠員", k.shiftGaps, "名", "12/16 の全シフト", k.shiftGaps > 0)}
+        ${kpi("missingReports", "日報未提出", k.missingReports, "名", "本日分", false)}
+        ${kpi("attendanceRate", "今月の出勤率", k.attendanceRate, "%", "前月比 +0.8pt", false)}
+      </div>
+      <div class="grid2">
+        <div class="card chart"><h2>直近7日間の総労働時間</h2>${barChart(state.weeklyHours)}</div>
+        <div class="card"><h2>最近のアクティビティ</h2>
+          <ul class="activity">${state.activity.map((a) => `<li><span class="at">${esc(a.at)}</span><span>${esc(a.text)}</span></li>`).join("")}</ul>
+        </div>
+      </div>`;
+  },
+  attendance() {
+    const label = { pending: "承認待ち", approved: "承認済み", rejected: "却下" };
+    return `<p class="page-note">打刻修正の申請</p><div class="card"><table>
+      <tr><th>従業員</th><th>日付</th><th>種別</th><th>修正内容</th><th>理由</th><th>状態</th></tr>
+      ${state.timeCorrections.map((t) => `<tr><td>${esc(t.employeeName)}</td><td>${md(t.date)}</td><td>${t.kind}</td>
+        <td>${t.from} → ${t.to}（${t.diffMinutes}分）</td><td>${esc(t.reason)}</td>
+        <td><span class="tag ${t.status}">${label[t.status]}</span></td></tr>`).join("")}
+    </table></div>`;
+  },
+  shifts() {
+    return `<p class="page-note">12/16（水）のシフト</p><div class="card"><table>
+      <tr><th>枠</th><th>時間</th><th>人数</th><th>担当</th><th>メモ</th></tr>
+      ${state.shifts.map((s) => {
+        const short = s.required - s.assigned.length;
+        return `<tr><td>${s.name}</td><td>${s.start}〜${s.end}</td>
+          <td><span class="tag ${short > 0 ? "gap" : "done"}">${s.assigned.length} / ${s.required}</span></td>
+          <td>${s.assignedNames.map(esc).join("、")}</td>
+          <td>${esc(s.note)}${s.contactedNames.length ? `<br><span class="tag">連絡済み: ${s.contactedNames.map(esc).join("、")}</span>` : ""}</td></tr>`;
+      }).join("")}
+    </table></div>`;
+  },
+  reports() {
+    return `<p class="page-note">本日の日報</p><div class="card"><table>
+      <tr><th>従業員</th><th>状態</th></tr>
+      ${state.reports.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.submitted ? '<span class="tag done">提出済み</span>' : `<span class="tag pending">未提出</span> ${r.reminded ? '<span class="tag">リマインド済み</span>' : ""}`}</td></tr>`).join("")}
+    </table></div>`;
+  },
+  employees() {
+    return `<div class="card"><table><tr><th>氏名</th><th>雇用形態</th><th>スキル</th></tr>
+      ${state.employees.map((e) => `<tr><td>${esc(e.name)}</td><td>${e.role}</td><td>${e.skills.join("、")}</td></tr>`).join("")}
+    </table></div>`;
+  },
+};
+
+function barChart(values) {
+  const w = 560, h = 220, pad = { l: 36, r: 8, t: 10, b: 26 };
+  const max = 400;
+  const bw = (w - pad.l - pad.r) / values.length;
+  const days = ["12/9", "12/10", "12/11", "12/12", "12/13", "12/14", "12/15"];
+  const y = (v) => pad.t + (h - pad.t - pad.b) * (1 - v / max);
+  const grid = [0, 100, 200, 300, 400]
+    .map((v) => `<line x1="${pad.l}" x2="${w - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text x="${pad.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`)
+    .join("");
+  const bars = values
+    .map((v, i) => {
+      const x = pad.l + i * bw + bw * 0.22;
+      return `<rect class="bar ${i === values.length - 1 ? "today" : ""}" x="${x}" y="${y(v)}" width="${bw * 0.56}" height="${y(0) - y(v)}" rx="4"><title>${days[i]}: ${v}時間</title></rect>
+        <text x="${x + bw * 0.28}" y="${h - 8}" text-anchor="middle">${days[i]}</text>`;
+    })
+    .join("");
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="直近7日間の総労働時間"><g class="grid">${grid}</g>${bars}</svg>`;
+}
+
+async function refresh() {
+  const prev = state?.kpis;
+  const res = await fetch("/api/state");
+  state = (await res.json()).state;
+  render(prev);
+}
+
+function go(p) {
+  if (!PAGE_TITLES[p] || p === page) return;
+  page = p;
+  history.replaceState(null, "", `#${p}`);
+  render();
+  view.firstElementChild?.classList.add("focus-flash");
+}
+
+document.querySelectorAll(".sidebar nav a").forEach((a) =>
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    go(a.dataset.page);
+  }),
+);
+document.querySelectorAll("[data-sim]").forEach((b) =>
+  b.addEventListener("click", () => fetch("/api/simulate", { method: "POST", body: JSON.stringify({ kind: b.dataset.sim }) })),
+);
+document.querySelector("[data-reset]").addEventListener("click", async () => {
+  await fetch("/api/reset", { method: "POST" });
+  sessionStorage.clear();
+  location.hash = "";
+  location.reload();
+});
+
+// --- ミモとのつなぎ込み ---
+// 「シフト画面を開く」などの画面移動
+addEventListener("mimo:navigate-request", (e) => go(e.detail.page));
+// ミモの操作でデータが変わった
+addEventListener("mimo:state-changed", () => refresh());
+
+// 外部で起きた出来事（勤務依頼の承諾、日報の提出、デモ操作）。ミモへはサーバーからサービスに届く。
+new EventSource("/api/events").onmessage = () => refresh();
+
+await refresh();

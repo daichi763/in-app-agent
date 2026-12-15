@@ -1,18 +1,12 @@
 {
-  "name": "in-app-agent-prototype",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server/index.mjs"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "name": "mimo",
+  "private": true,
+  "description": "アプリに入れるだけで、画面の仕事を先回りして手伝う AI アシスタント「ミモ」",
   "type": "module",
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
-    "zod": "^4.6.7"
+  "scripts": {
+    "postinstall": "npm --prefix service install",
+    "dev": "node scripts/dev.mjs",
+    "test": "npm --prefix service test && npm --prefix service run typecheck && npm --prefix apps/shiftnote-mock test",
+    "e2e": "node e2e/walkthrough.cjs"
   }
 }

@@ -1,0 +1,206 @@
+// One conversation room per (app, tenant, user): history, proposal cards and the
+// queue of triggers. The Worker checks the passport and passes it in; the room
+// never takes identity from the request body.
+import { DurableObject } from "cloudflare:workers";
+import { runLiveWithFallback } from "./agent-live";
+import { runRulesTurn } from "./agent-rules";
+import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
+import { budgetStatus } from "./budget";
+import type { AgentEvent, Env, Passport, Proposal, Trigger } from "./contract";
+import { anthropicModelClient } from "./model";
+import { openProposals, paramsFit, toClient, type ProposalStore } from "./proposals";
+import { redact } from "./redact";
+
+export const RETENTION_MS = 30 * 86_400_000;
+
+type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number };
+type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number };
+
+const KEEP_CLOSED = 50; // closed cards kept so rules do not show the same item again
+const KEEP_NOTES = 20;
+
+/** What the Worker hands to the room after checking the passport. */
+export type Caller = { passport: Passport; token: string; app: AppRecord };
+export const CALLER_HEADER = "X-Mimo-Caller";
+
+/** Durable Object names: a JSON array, so ids that contain ":" cannot collide. */
+export const roomName = (appId: string, tenantId: string, userId: string) => JSON.stringify(["room", appId, tenantId, userId]);
+export const hubName = (appId: string, tenantId: string) => JSON.stringify(["hub", appId, tenantId]);
+
+const emptyRoom = (): Room => ({ messages: [], notes: [], store: { seq: 0, proposals: new Map() }, lastActive: 0 });
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+export class MimoSession extends DurableObject<Env> {
+  room: Room = emptyRoom();
+  private queue: Promise<unknown> = Promise.resolve();
+  private inFlight = new Set<string>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      const s = await ctx.storage.get<Stored>("state");
+      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive };
+    });
+  }
+
+  /** Nothing in the room outlives 30 days, even for a user who is active every day (design 9). */
+  private prune(now: number): void {
+    const r = this.room;
+    const cutoff = now - RETENTION_MS;
+    if (!r.messages.length) r.messagesSince = undefined;
+    else r.messagesSince ??= now;
+    if (r.messagesSince !== undefined && r.messagesSince < cutoff) {
+      r.messages = [];
+      r.messagesSince = undefined;
+    }
+    r.notes = r.notes.slice(-KEEP_NOTES);
+    const cards = [...r.store.proposals.values()].filter((p) => p.createdAt >= cutoff);
+    const closed = cards.filter((p) => p.status !== "open").sort((a, b) => b.createdAt - a.createdAt).slice(0, KEEP_CLOSED);
+    const keep = new Set([...cards.filter((p) => p.status === "open"), ...closed].map((p) => p.id));
+    for (const id of r.store.proposals.keys()) if (!keep.has(id)) r.store.proposals.delete(id);
+  }
+
+  private async save(): Promise<void> {
+    const r = this.room;
+    r.lastActive = Date.now();
+    this.prune(r.lastActive);
+    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive };
+    await this.ctx.storage.put("state", s);
+    await this.ctx.storage.setAlarm(r.lastActive + RETENTION_MS);
+  }
+
+  /** Runs one task at a time, in arrival order. */
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task, task);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const raw = req.headers.get(CALLER_HEADER);
+    const caller = raw ? (JSON.parse(decodeURIComponent(raw)) as Caller) : null;
+    if (!caller) return json({ error: "forbidden" }, 403);
+    const path = new URL(req.url).pathname;
+    if (path === "/v1/turn") return this.turn(caller, await req.json());
+    if (path === "/v1/choose") return this.choose(caller, await req.json());
+    if (path === "/v1/state") return this.state(caller);
+    return json({ error: "not_found" }, 404);
+  }
+
+  private turn(caller: Caller, body: { trigger: Trigger }): Response {
+    const { readable, writable } = new TransformStream<Uint8Array>();
+    const writer = writable.getWriter();
+    const enc = new TextEncoder();
+    const emit = (e: AgentEvent) => void writer.write(enc.encode(`data: ${JSON.stringify(e)}\n\n`)).catch(() => {}); // the browser may have gone
+    this.ctx.waitUntil(
+      this.serial(async () => {
+        try {
+          await this.runTurn(caller, body.trigger, emit);
+        } catch (e) {
+          console.error("[turn]", e);
+          emit({ type: "error", text: "うまく処理できませんでした。少し待ってからもう一度お試しください。" });
+        } finally {
+          await this.save().catch((e) => console.error("[save]", e)); // the stream must still end
+          emit({ type: "done" });
+          await writer.close().catch(() => {});
+        }
+      }),
+    );
+    return new Response(readable, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+  }
+
+  private async runTurn(caller: Caller, trigger: Trigger, emit: (e: AgentEvent) => void): Promise<void> {
+    const { passport, token, app } = caller;
+    const client = new AppClient(app, token);
+    const typingMs = this.env.TYPING_MS === undefined ? undefined : Number(this.env.TYPING_MS);
+    const rules = (reason: "no_ai" | "error") =>
+      runRulesTurn({ trigger, userName: passport.name, attention: () => client.attention(), store: this.room.store, emit, reason, typingMs });
+    const mode = this.env.AGENT_MODE ?? (this.env.ANTHROPIC_API_KEY ? "live" : "rules");
+    if (mode !== "live" || !this.env.ANTHROPIC_API_KEY) return rules("no_ai");
+    await runLiveWithFallback({
+      trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, model: anthropicModelClient(this.env.ANTHROPIC_API_KEY),
+      env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, rules: () => rules("error"),
+    });
+  }
+
+  private async choose(caller: Caller, body: { proposalId?: unknown; optionId?: unknown }): Promise<Response> {
+    const p = this.room.store.proposals.get(String(body.proposalId));
+    const o = p?.options.find((x) => x.id === String(body.optionId));
+    if (!p || !o) return json({ ok: false, message: "この提案は見つかりませんでした。" }, 404);
+    if (p.status !== "open" || this.inFlight.has(p.id)) return json({ ok: false, message: "この提案はすでに処理済みです。" }, 409);
+
+    const reply = (r: { ok: boolean; message?: string; kind: "executed" | "navigate"; page?: string }) =>
+      json({
+        ...r,
+        proposalTitle: p.title,
+        optionLabel: o.label,
+        remaining: openProposals(this.room.store).length,
+        // still open: the widget keeps the card and its buttons, and reports nothing to the AI
+        open: p.status === "open",
+      });
+    if (o.action === "open_page") return reply({ ok: true, kind: "navigate", page: o.page });
+
+    this.inFlight.add(p.id);
+    try {
+      let result: { ok: boolean; message: string };
+      let close = true;
+      if (o.action === "dismiss") {
+        result = { ok: true, message: `「${p.title}」は今回は見送りました。` };
+      } else {
+        const client = new AppClient(caller.app, caller.token);
+        try {
+          // Read the manifest now: an action removed since the card was made must not run.
+          const manifest = await cachedManifest(this.env, client, caller.passport, { fresh: true });
+          // Gone, or its params no longer fit: it can never succeed, so the card is closed.
+          if (!paramsFit(manifest, o.action, o.params)) {
+            result = { ok: false, message: "この操作は今は使えません。" };
+          } else {
+            result = await client.action(o.action, o.params ?? {}, `${p.id}:${o.id}`);
+          }
+        } catch (e) {
+          if (!(e instanceof AppError)) throw e;
+          console.error("[choose]", e.status, e.message);
+          if (e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status)) {
+            // The app refused (permission, stale params): pressing again would fail again.
+            result = { ok: false, message: "この操作は実行できませんでした。権限や内容をアプリの画面で確かめてください。" };
+          } else {
+            result = { ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。" };
+            close = false; // 5xx, timeout, unreachable: the button can be pressed again
+          }
+        }
+      }
+      if (close) p.status = o.action === "dismiss" ? "dismissed" : "done";
+      await this.log(caller.passport, p, o.label, o.action, result);
+      await this.save();
+      return reply({ ...result, kind: "executed" });
+    } finally {
+      this.inFlight.delete(p.id);
+    }
+  }
+
+  private async log(pp: Passport, p: Proposal, label: string, action: string, r: { ok: boolean; message: string }): Promise<void> {
+    await this.env.DB.prepare(
+      `INSERT INTO proposal_log (at, app_id, tenant_id, user_id, proposal_id, title, summary, option_label, action, result_ok, result_message)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(Date.now(), pp.app_id, pp.tenant_id, pp.user_id, p.id, redact(p.title), redact(p.summary), redact(label), action, r.ok ? 1 : 0, redact(r.message))
+      .run();
+  }
+
+  private async state(caller: Caller): Promise<Response> {
+    const { app_id, tenant_id } = caller.passport;
+    const b = await budgetStatus(this.env, app_id, tenant_id, Date.now(), { claimAlert: false });
+    return json({ openProposals: openProposals(this.room.store).map(toClient), budget: { used: b.used, cap: b.cap } });
+  }
+
+  /** 30 days after the last activity the room forgets everything. */
+  async alarm(): Promise<void> {
+    const s = await this.ctx.storage.get<Stored>("state");
+    if (s && Date.now() < s.lastActive + RETENTION_MS) {
+      await this.ctx.storage.setAlarm(s.lastActive + RETENTION_MS);
+      return;
+    }
+    await this.ctx.storage.deleteAll();
+    this.room = emptyRoom();
+  }
+}

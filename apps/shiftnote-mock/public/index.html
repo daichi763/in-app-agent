@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>シフトノート 管理画面</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-mimo-page="ダッシュボード">
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark"></span>シフトノート</div>
+      <nav>
+        <a href="#dashboard" data-page="dashboard">ダッシュボード</a>
+        <a href="#attendance" data-page="attendance">勤怠<span class="nav-count" data-kpi="pendingCorrections"></span></a>
+        <a href="#shifts" data-page="shifts">シフト<span class="nav-count" data-kpi="shiftGaps"></span></a>
+        <a href="#reports" data-page="reports">日報<span class="nav-count" data-kpi="missingReports"></span></a>
+        <a href="#employees" data-page="employees">従業員</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="store-name" id="store-name"></div>
+        <div class="demo-tools">
+          <div class="demo-title">デモ操作</div>
+          <button data-sim="new_correction">打刻修正の申請が届く</button>
+          <button data-sim="absence">欠勤連絡が入る</button>
+          <button data-sim="overtime">残業が上限に近づく</button>
+          <button data-reset>最初からやり直す</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h1 id="page-title">ダッシュボード</h1>
+        <div class="topbar-right">
+          <span class="date" id="today"></span>
+          <span class="avatar" id="avatar"></span>
+        </div>
+      </header>
+      <section id="view"></section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+  <!-- ミモ。integrity は scripts/sri.mjs が起動前に書き換える -->
+  <script src="http://localhost:8787/mimo.v1.js" data-app="shiftnote" data-token-url="/mimo/token" data-service="http://localhost:8787"
+    integrity="sha384-kHFO6m5SWYl0i3AKA5ibC/Zw6ZiPIAqv3IhLAYuWUoImYxwv3LmL4AZBxOlDNM1E" crossorigin="anonymous" async></script>
+</body>
+</html>

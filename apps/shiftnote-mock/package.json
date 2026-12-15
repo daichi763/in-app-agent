@@ -1,0 +1,9 @@
+{
+  "name": "shiftnote-mock",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/sri.mjs && node server.mjs",
+    "test": "node --test"
+  }
+}

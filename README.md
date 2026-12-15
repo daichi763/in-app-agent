@@ -1,6 +1,8 @@
-# 画面内エージェント プロトタイプ（シフトノート）
+# ミモ — アプリに入れるだけで、画面の仕事を先回りして手伝う AI アシスタント
 
-勤怠・シフト管理SaaSの管理画面に常駐する、AIエージェント「ミモ」のプロトタイプです。決まった項目を読み上げるのではなく、いまのデータを見て、必要な対応をその場で考え、選択肢ボタン付きで提案します。サービスについての質問にも答えます。
+ミモは、業務アプリの画面の隅に住む小さなキャラクターです。ログインした人のいまのデータを見て、急ぎのことから選択肢ボタン付きで提案し、使い方の質問にも答えます。
+
+ミモ本体は **1つのサービス**（`service/`、Cloudflare Workers）で動きます。各アプリは「窓口」（`/mimo/*`）を5つ出し、画面に `<script>` を1行入れるだけでつながります。このリポジトリには、つなぎ方の見本として勤怠・シフト管理SaaS「シフトノート」のモック（`apps/shiftnote-mock/`）が入っています。
 
 ## 起動
 
@@ -8,50 +10,64 @@
 npm install
 ```
 
-AIに接続して動かす場合（どちらか）:
+```bash
+npm run dev
+```
+
+http://localhost:5173 を開きます（ミモのサービスは http://localhost:8787）。左下の「デモ操作」で、欠勤連絡などの出来事を起こせます。
+
+既定は AI なし（簡易モード。決まったルールで提案を作ります）です。AI につなぐときは、`service/.dev.vars` の `ANTHROPIC_API_KEY=` にキーを入れて、次で起動します。
 
 ```bash
-ant auth login   # ブラウザでサインイン（Claude Console のアカウント）
-AGENT_MODE=live npm start
+AGENT_MODE=live npm run dev
+```
+
+## 確かめる
+
+```bash
+npm test
 ```
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-... npm start
+npm run e2e
 ```
 
-AIなし（デモモード。ルールで提案を作ります）:
-
-```bash
-npm start
-```
-
-http://localhost:5173 を開きます。左下の「デモ操作」で、欠勤連絡などの出来事を起こせます。
+`npm test` はサービスとモックのテスト、`npm run e2e` は両方を起動してブラウザで一通りの流れ（ログイン・ボタン・「後で」・出来事・通行証の期限切れ）を確かめます。e2e には Playwright と Chromium が要ります（`npm i -D playwright && npx playwright install chromium`）。
 
 ## 仕組み
 
 ```
-ブラウザ（画面・キャラクター） ──> server/index.mjs ──> Claude（claude-opus-5-5）
-                                    │                    ↑ ツールでデータを読む
-                                    └─ server/store.mjs（モックの業務データ）
+アプリの画面 ── mimo.v1.js ──(通行証)──> ミモのサービス（Workers）──> Claude
+   │                                   │  会話の部屋（Durable Object, 利用者ごと）
+   │ /mimo/token                       │  出来事の配信（Durable Object, 会社ごと）
+   ▼                                   │  費用・上限・記録（D1）
+アプリのサーバー <──(利用者の通行証)── /mimo/manifest・attention・read・actions・help
+   └─ 出来事 ──(署名付き)──> POST /v1/events
 ```
 
-- **きっかけ**ごとに Claude を呼びます：ログイン / 質問 / 操作の結果 / 外部の出来事（欠勤連絡、勤務依頼の承諾など）/ 画面の移動。
-  伝える価値がないときは、エージェントは黙っています（`SILENT`）。
-- Claude は読み取りツール（`get_shifts` など）で状況を調べ、`propose_actions` で提案カードを出します。
-- **データを変える操作は、ユーザーがボタンを押したときだけ実行されます。** 実行内容はサーバー側に保存した提案から引くので、ブラウザ側から書き換えられません。
-- 実行結果はその場で文章として表示し、続けて Claude が報告と残り件数を伝えます。ダッシュボードの数字も更新されます。
-- Claude に接続できないときは、自動でデモモードに切り替えて応答します。
+- **きっかけ**は4つ：ログイン / 質問 / ボタンの結果 / 外部の出来事。画面の移動では AI を呼びません。伝える価値がないときは黙っています。
+- AI は読み取りの窓口でデータを調べ、提案カードを出します。**データを変える操作は、利用者がボタンを押したときだけ**（`POST /v1/choose`）実行します。実行内容はサービス側に保存した提案から引くので、ブラウザからは書き換えられません。
+- モデルはきっかけごとに選びます（ログイン・質問は Sonnet、出来事・ボタンの結果は Haiku）。費用は会社ごとに記録し、月の上限（既定 500 円）の 80%・100% で管理者に知らせます。上限に達すると簡易モードに切り替わります。
+- AI に送らないもの：健康にかかわる理由、相談の本文、連絡先、給与・単価、住所、生年月日。アプリの窓口は自由記述の欄を返さず、サービスも紛れた連絡先などを伏せてから記録します。会話と提案の記録は 30 日で消えます。
 
-## 自分のサービスに組み込むには
+## 自分のアプリにつなぐには
 
-| 差し替える場所 | 内容 |
-|---|---|
-| `server/store.mjs` | モックデータと操作を、サービスの API や DB の呼び出しに置き換える |
-| `server/knowledge.mjs` | ヘルプ記事を、実際のヘルプセンターやマニュアルの本文に置き換える |
-| `server/agent-live.mjs` の `TOOLS` / `SYSTEM` | ツールと操作の種類、エージェントの振る舞いの指示 |
-| `public/agent/` | キャラクターと会話パネル（画面側とは `createAgent({ onStateChange, onNavigate })` だけでつながる） |
+1. **通行証を出す**：`POST /mimo/token` で、ログイン中の利用者の `{ app_id, tenant_id, user_id, name, role, exp }` を HS256 の JWT にして `{ token, exp }` を返す（見本：`apps/shiftnote-mock/passport.mjs`）。
+2. **窓口を5つ出す**（すべて通行証で利用者を確かめ、その人の権限の範囲で答える。見本：`apps/shiftnote-mock/mimo-api.mjs`）
+   | 窓口 | 返すもの |
+   |---|---|
+   | `GET /mimo/manifest` | アプリの説明・画面・用語・読み取りと操作の一覧（引数は JSON Schema） |
+   | `GET /mimo/attention` | いま対応が必要なこと（急ぎ度・事実・おすすめの操作 3 個まで） |
+   | `POST /mimo/read/:name` | 読み取りの結果（`max_rows` まで。自由記述は返さない） |
+   | `POST /mimo/actions/:name` | 操作の結果 `{ ok, message }`。同じ `idempotency_key` は前の結果を返す |
+   | `GET /mimo/help/search?q=` | ヘルプ記事 3 件まで |
+3. **画面に1行入れる**：
+   ```html
+   <script src="https://<ミモのサービス>/mimo.v1.js" data-app="<app_id>" data-token-url="/mimo/token"
+     integrity="sha384-…" crossorigin="anonymous" async></script>
+   ```
+   画面とは `window` のイベント2つ（`mimo:navigate-request` で画面を移す、`mimo:state-changed` で読み直す）と、`<body data-mimo-page="画面の名前">` でつながります。`data-accent` でアクセントの色を変えられます。
+4. **出来事を送る**（任意）：欠勤連絡などが起きたら、`POST /v1/events` に `{ app_id, tenant_id, text }` を署名付き（`X-Mimo-App`・`X-Mimo-Timestamp`・`X-Mimo-Signature = hex(HMAC(秘密鍵, ts + "." + メソッド + "." + パス + "." + 本文))`）で送ります。
+5. **サービスに登録する**：D1 の `apps` に `app_id`・`base_url`・`origin`・`secret_name`（`APP_SECRET_` で始まる秘密の名前）を入れ、その秘密を Workers に設定します（開発用は `service/scripts/seed-dev.sql`）。
 
-## プロトタイプの制約
-
-- 会話履歴とデータはサーバーのメモリにあり、再起動で消えます。利用者は1人を想定しています。
-- 認証はありません。本番では、ログインユーザーの権限で操作できる範囲をサーバー側で確かめてください。
+設計の詳細は `docs/superpowers/specs/2026-12-15-mimo-service-design.md` にあります。

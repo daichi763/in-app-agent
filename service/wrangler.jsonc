@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mimo-service",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MIMO_SESSION", "class_name": "MimoSession" },
+      { "name": "TENANT_HUB", "class_name": "TenantHub" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MimoSession", "TenantHub"] }],
+  "d1_databases": [{ "binding": "DB", "database_name": "mimo", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  "assets": { "directory": "public", "binding": "ASSETS" },
+  "triggers": { "crons": ["17 3 * * *"] },
+  "vars": {
+    "MODEL_ROUTES": "{\"login\":\"claude-sonnet-5-5\",\"user_message\":\"claude-sonnet-5-5\",\"external_event\":\"claude-haiku-5-5\",\"action_result\":\"claude-haiku-5-5\"}",
+    "FX_JPY_PER_USD": "150",
+    "DEFAULT_BUDGET_YEN": "500"
+  }
+}

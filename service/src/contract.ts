@@ -1,0 +1,96 @@
+// Shapes shared by the service, the app endpoints (/mimo/*) and the browser widget.
+// Every other module takes its types from here.
+
+export type JsonSchema = Record<string, unknown>;
+export type Priority = "high" | "normal" | "low";
+
+/** Signed by the app (HS256 JWT). Identifies the user for the whole service. */
+export type Passport = { app_id: string; tenant_id: string; user_id: string; name: string; role: string; exp: number };
+
+export type Page = { id: string; name: string; description: string; path?: string };
+export type ReadDef = { name: string; description: string; params: JsonSchema; max_rows: number };
+export type ActionDef = { name: string; description: string; params: JsonSchema; button_label_hint?: string; confirm?: string };
+export type Manifest = {
+  app_id: string;
+  name: string;
+  version: string;
+  description: string;
+  pages: Page[];
+  glossary: { term: string; meaning: string }[];
+  reads: ReadDef[];
+  actions: ActionDef[];
+  /** Roles that see budget alerts and the upgrade link. */
+  admin_roles: string[];
+  budget_upgrade_url?: string;
+  /** The app's help center, shown when Mimo cannot answer a question itself. */
+  help_url?: string;
+};
+
+export type SuggestedAction = { action: string; label: string; params?: Record<string, unknown> };
+export type AttentionItem = {
+  id: string;
+  kind: string;
+  priority: Priority;
+  title: string;
+  facts: string;
+  suggested_actions: SuggestedAction[];
+  page?: string;
+};
+export type AttentionList = { items: AttentionItem[]; total: number };
+export type ReadResult = { rows: unknown[]; total: number; cursor?: string };
+export type ActionResult = { ok: boolean; message: string };
+export type HelpArticle = { title: string; body: string; url?: string };
+
+export type Trigger =
+  | { kind: "login"; page: string }
+  | { kind: "user_message"; text: string }
+  | { kind: "action_result"; proposalTitle: string; optionLabel: string; result: string; /** false: it did not go through */ ok?: boolean }
+  | { kind: "external_event"; text: string };
+
+export type ProposalOption = { id: string; label: string; action: string; params?: Record<string, unknown>; page?: string };
+export type Proposal = {
+  id: string;
+  title: string;
+  summary: string;
+  priority: Priority;
+  options: ProposalOption[];
+  status: "open" | "done" | "dismissed";
+  createdAt: number;
+  /** Attention item id this proposal came from, when known. */
+  kind?: string;
+};
+export type ClientProposal = {
+  id: string;
+  title: string;
+  summary: string;
+  priority: Priority;
+  /** detail: free text the action would send (e.g. a message), shown on the card. */
+  options: { id: string; label: string; action: string; page?: string; detail?: string }[];
+};
+
+export type AgentEvent =
+  | { type: "mode"; mode: "live" | "rules" }
+  | { type: "text"; text: string }
+  | { type: "status"; text: string }
+  | { type: "proposals"; proposals: ClientProposal[] }
+  | { type: "notice"; text: string }
+  | { type: "error"; text: string }
+  | { type: "budget"; level: 80 | 100; upgradeUrl?: string }
+  | { type: "silent" }
+  | { type: "done" };
+export type Emit = (e: AgentEvent) => void;
+
+export interface Env {
+  DB: D1Database;
+  MIMO_SESSION: DurableObjectNamespace;
+  TENANT_HUB: DurableObjectNamespace;
+  ASSETS: Fetcher;
+  ANTHROPIC_API_KEY?: string;
+  AGENT_MODE?: "live" | "rules";
+  MODEL_ROUTES: string;
+  FX_JPY_PER_USD: string;
+  DEFAULT_BUDGET_YEN: string;
+  /** Delay per character for replies without the AI (tests use 0). */
+  TYPING_MS?: string;
+  [secret: `APP_SECRET_${string}`]: string | undefined;
+}
