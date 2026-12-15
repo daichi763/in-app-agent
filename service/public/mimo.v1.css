@@ -55,10 +55,10 @@
 .agent-peek {
   position: absolute; max-width: 260px; padding: 9px 12px; border-radius: 12px 12px 4px 12px;
   background: #fff; border: 1px solid #e3e6eb; box-shadow: 0 6px 18px rgba(20, 30, 60, .1);
-  font-size: 13px; line-height: 1.5; color: #1f2430; pointer-events: auto; cursor: pointer;
+  font-size: 13px; line-height: 1.5; color: #1f2430; pointer-events: none; cursor: pointer;
   opacity: 0; transform: translateY(6px); transition: opacity .3s, transform .3s;
 }
-.agent-peek.show { opacity: 1; transform: translateY(0); }
+.agent-peek.show { opacity: 1; transform: translateY(0); pointer-events: auto; } /* 隠れた吹き出しはクリックを奪わない */
 
 /* --- パネル --- */
 .agent-panel {

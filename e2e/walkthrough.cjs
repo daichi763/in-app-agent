@@ -1,0 +1,223 @@
+// 通しの確認。ミモのサービス（wrangler dev, 8787）とシフトノートのモック（5173）を起動し、
+// ブラウザで前に手で確かめた流れをなぞる。AI なし（AGENT_MODE=rules）なので費用はかからない。
+//   npm run e2e
+const { spawn, execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { chromium } = require("playwright");
+
+const ROOT = path.resolve(__dirname, "..");
+const SERVICE = "http://localhost:8787";
+const APP = "http://localhost:5173";
+const SECRET = "dev-shiftnote-secret";
+const procs = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function start(name, cmd, args, opts) {
+  const p = spawn(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const log = [];
+  p.stdout.on("data", (d) => log.push(String(d)));
+  p.stderr.on("data", (d) => log.push(String(d)));
+  procs.push({ name, p, log });
+  return p;
+}
+function stopAll() {
+  for (const { p } of procs) {
+    try {
+      process.kill(-p.pid, "SIGTERM");
+    } catch {}
+  }
+}
+async function waitFor(url, ms = 60000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch {}
+    await sleep(300);
+  }
+  throw new Error(`${url} が起動しませんでした`);
+}
+
+async function boot() {
+  const persist = fs.mkdtempSync(path.join(os.tmpdir(), "mimo-e2e-"));
+  const env = { ...process.env, WRANGLER_SEND_METRICS: "false" };
+  const svc = path.join(ROOT, "service");
+  const wrangler = path.join(svc, "node_modules/.bin/wrangler");
+  execFileSync(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--persist-to", persist], { cwd: svc, env, stdio: "ignore" });
+  execFileSync(wrangler, ["d1", "execute", "DB", "--local", "--persist-to", persist, "--file", "scripts/seed-dev.sql"], { cwd: svc, env, stdio: "ignore" });
+  start("service", wrangler, ["dev", "--port", "8787", "--persist-to", persist, "--var", "AGENT_MODE:rules", "--var", `APP_SECRET_SHIFTNOTE:${SECRET}`, "--var", "TYPING_MS:4"], { cwd: svc, env });
+  const mock = path.join(ROOT, "apps/shiftnote-mock");
+  execFileSync("node", ["scripts/sri.mjs"], { cwd: mock, stdio: "ignore" });
+  // 通行証は 5 秒で切れる（Review Focus 1）
+  start("mock", "node", ["server.mjs"], { cwd: mock, env: { ...process.env, PORT: "5173", PASSPORT_TTL_SECONDS: "5", APP_SECRET: SECRET, MIMO_SERVICE_URL: SERVICE } });
+  await waitFor(`${SERVICE}/v1/health`);
+  await waitFor(`${APP}/api/state`);
+}
+
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push([true, name]);
+    console.log(`  ✓ ${name}`);
+  } catch (e) {
+    results.push([false, name]);
+    console.log(`  ✗ ${name}\n      ${String(e.message).split("\n")[0]}`);
+    throw e;
+  }
+}
+function expect(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+async function main() {
+  await boot();
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const turns = [];
+  const unauthorized = [];
+  const pageErrors = [];
+  page.on("request", (r) => r.url().startsWith(`${SERVICE}/v1/turn`) && turns.push(JSON.parse(r.postData() || "{}").trigger?.kind));
+  page.on("response", (r) => r.url().startsWith(SERVICE) && r.status() === 401 && unauthorized.push(r.url()));
+  page.on("pageerror", (e) => pageErrors.push(e.message));
+
+  const log = () => page.locator(".agent-log").textContent();
+  const count = async (s) => (await log()).split(s).length - 1;
+  const title = () => page.locator(".agent-card-title").innerText();
+  const panelOpen = () => page.locator(".agent-panel.open").count().then((n) => n > 0);
+  const kpi = (k) => page.locator(`[data-kpi="${k}"]`).first().innerText();
+  const waitLog = (s, timeout = 15000) => page.waitForFunction((t) => document.querySelector(".agent-log")?.textContent.includes(t), s, { timeout });
+  const optionsOk = async () => {
+    const n = await page.locator(".agent-options button").count();
+    expect(n >= 1 && n <= 3, `選択肢が ${n} 個`);
+  };
+  const press = async (label) => {
+    await optionsOk();
+    await page.locator(".agent-options button", { hasText: label }).click();
+  };
+
+  try {
+    await page.goto(APP);
+
+    await check("1. ログインで4件の案内と「12/16 早番に欠員 1名」のカード", async () => {
+      await waitLog("いま対応が必要なことが4件あります");
+      await page.locator(".agent-card-title").waitFor();
+      expect((await title()) === "12/16 早番に欠員 1名", `最初のカード: ${await title()}`);
+      await optionsOk();
+    });
+
+    await check("8. 画面を移動しても /v1/turn は呼ばれない", async () => {
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      const before = turns.length;
+      for (const p of ["attendance", "reports", "dashboard"]) {
+        await page.locator(`.sidebar nav a[data-page="${p}"]`).click();
+        await sleep(300);
+      }
+      await sleep(1500);
+      expect(turns.length === before, `turn が ${turns.length - before} 回呼ばれた`);
+    });
+
+    await check("2. 「シフト画面を開く」で画面が移り、数字は変わらない", async () => {
+      const pending = await kpi("pendingCorrections");
+      await press("シフト画面を開く");
+      await page.waitForFunction(() => document.getElementById("page-title").textContent === "シフト");
+      await waitLog("シフト画面を開きました");
+      expect((await kpi("pendingCorrections")) === pending, "承認待ちの数字が変わった");
+      expect((await title()) === "12/16 早番に欠員 1名", "カードが変わった");
+    });
+
+    await check("3. 「候補者に連絡する」で ✓ の結果と「残り3件です。」", async () => {
+      await press("候補者に連絡する");
+      await waitLog("勤務依頼を送りました");
+      expect((await log()).includes("✓ 田中 一郎さん・渡辺 翔さんに早番"), "✓ 付きの結果がない");
+      await waitLog("反映しました。残り3件です。");
+    });
+
+    await check("4. 「後で」を6回押しても案内は1回、隅の数字は3、押すと同じカードから再開", async () => {
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      const current = await title();
+      const missed = [];
+      for (let i = 0; i < 6; i++) await page.locator(".agent-later").click({ force: true, timeout: 2000 }).catch((e) => missed.push(e.message.split("\n")[0]));
+      await sleep(2500);
+      expect((await count("では後ほど。")) === 1, `「では後ほど。」が ${await count("では後ほど。")} 回 ${missed.join(" / ")}`);
+      expect(!(await panelOpen()), "パネルが閉じていない");
+      expect((await page.locator(".agent-badge.show").innerText()) === "3", "隅の数字が 3 ではない");
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      expect((await title()) === current, `再開したカード: ${await title()}`);
+    });
+
+    await check("6. 「後で」の最中の欠勤連絡は、再開すると「12/16 遅番に欠員 1名」が先頭", async () => {
+      await page.locator(".agent-later").click();
+      await page.waitForFunction(() => !document.querySelector(".agent-panel.open"));
+      await page.locator('[data-sim="absence"]').click();
+      await page.waitForFunction(() => document.querySelector(".agent-badge.show")?.textContent === "4", null, { timeout: 15000 });
+      expect(!(await panelOpen()), "「後で」の最中にパネルが開いた");
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      expect((await title()) === "12/16 遅番に欠員 1名", `先頭のカード: ${await title()}`);
+    });
+
+    await check("7. 通行証が切れてから押しても、結果の文が出る", async () => {
+      // ブラウザの時計がずれていて期限を信じた、という場合を作る（サービスの 401 から取り直す道を通す）
+      await page.route("**/mimo/token", async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        await route.fulfill({ response: res, json: { ...body, exp: Math.floor(Date.now() / 1000) + 3600 } });
+      });
+      // 質問を1つ送り、画面部品にその通行証を持たせる
+      await page.locator(".agent-input input").fill("打刻修正はどこで承認しますか？");
+      await page.locator(".agent-input button").click();
+      await waitLog("自由な質問にはお答えできません");
+      await sleep(7000);
+      const before = unauthorized.length;
+      await press("候補者に連絡する");
+      await waitLog("伊藤 さくらさん・小林 誠さんに遅番");
+      expect(unauthorized.length > before, "期限切れの 401 を通っていない");
+      expect(!(await log()).includes("通信に失敗"), "エラーが出た");
+      await page.unroute("**/mimo/token");
+    });
+
+    await check("5. 全部処理すると「対応事項は以上です」、カーソルを外すと 2.5 秒以内に隅へ", async () => {
+      await waitLog("残り3件です", 15000);
+      for (const label of ["承認する", "本人に連絡する", "リマインドを送る"]) {
+        await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+        await press(label);
+        await sleep(300);
+      }
+      await page.locator(".agent-panel").hover();
+      await waitLog("対応事項は以上です");
+      await sleep(4500); // カーソルが乗っている間は閉じない
+      expect(await panelOpen(), "カーソルが乗っているのに閉じた");
+      await page.mouse.move(10, 400);
+      const t0 = Date.now();
+      await page.waitForFunction(() => !document.querySelector(".agent-panel.open"), null, { timeout: 2500 });
+      console.log(`      （${Date.now() - t0}ms で隅へ）`);
+    });
+
+    expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);
+  } catch (e) {
+    if (process.env.E2E_SHOT) {
+      await page.screenshot({ path: process.env.E2E_SHOT }).catch(() => {});
+      console.error("debug:", await page.evaluate(() => ({ sendDisabled: document.querySelector(".agent-input button")?.disabled })), turns);
+    }
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
+main()
+  .then(() => {
+    stopAll();
+    console.log(`\n${results.length} 件すべて通りました`);
+    process.exit(0);
+  })
+  .catch((e) => {
+    console.error(`\nFAIL: ${e.message}`);
+    for (const { name, log } of procs) console.error(`--- ${name} (末尾) ---\n${log.join("").split("\n").slice(-15).join("\n")}`);
+    stopAll();
+    process.exit(1);
+  });

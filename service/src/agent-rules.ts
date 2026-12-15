@@ -57,9 +57,12 @@ export async function runRulesTurn(ctx: {
   switch (trigger.kind) {
     case "login": {
       const items = await freshItems("open");
-      if (!items.length) return say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことはありません。`, typing);
-      await say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことが${items.length}件あります。急ぎのものから順にお見せします。`, typing);
-      return show(items);
+      // Cards still open from before (a reload) count too; the widget restores them from /v1/state.
+      const total = items.length + openProposals(store).length;
+      if (!total) return say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことはありません。`, typing);
+      await say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことが${total}件あります。急ぎのものから順にお見せします。`, typing);
+      if (items.length) show(items);
+      return;
     }
     case "action_result": {
       const remaining = openProposals(store).length;

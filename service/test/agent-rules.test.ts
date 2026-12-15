@@ -49,8 +49,11 @@ it("login twice does not repeat cards that are still open", async () => {
   const store = newStore();
   await run({ kind: "login", page: "dashboard" }, [gap, tc], store);
   const again = await run({ kind: "login", page: "dashboard" }, [gap, tc], store);
-  expect(again.cards).toEqual([]);
-  expect(again.text).toBe("おはようございます、森さん。いま対応が必要なことはありません。");
+  expect(again.cards).toEqual([]); // the widget restores open cards from /v1/state
+  expect(again.text).toBe("おはようございます、森さん。いま対応が必要なことが2件あります。急ぎのものから順にお見せします。");
+  const more = await run({ kind: "login", page: "dashboard" }, [gap, tc, rep], store);
+  expect(more.cards.map((c: any) => c.title)).toEqual(["日報未提出 1名"]);
+  expect(more.text).toBe("おはようございます、森さん。いま対応が必要なことが3件あります。急ぎのものから順にお見せします。");
 });
 
 it("login with nothing to do", async () => {
