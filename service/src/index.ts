@@ -1,4 +1,5 @@
 import { AuthError, appSecret, verifySignedRequest } from "./auth";
+import { getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
 import type { Env } from "./contract";
 
@@ -11,7 +12,7 @@ export const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
 /** App-to-service call: X-Mimo-App names the app, its key signs the body. */
 async function verifyAppRequest(req: Request, env: Env): Promise<{ app_id: string; body: string } | null> {
   const appId = req.headers.get("X-Mimo-App") ?? "";
-  const app = await env.DB.prepare("SELECT secret_name FROM apps WHERE app_id = ?").bind(appId).first<{ secret_name: string }>();
+  const app = await getApp(env, appId);
   const secret = app && appSecret(env, app.secret_name);
   if (!secret) return null;
   try {
@@ -38,9 +39,34 @@ async function route(req: Request, env: Env): Promise<Response> {
   return json({ error: "not_found" }, 404);
 }
 
+/** CORS for the browser widget: only origins of registered apps. */
+async function withCors(req: Request, env: Env, handle: () => Promise<Response>): Promise<Response> {
+  const origin = req.headers.get("Origin");
+  const allowed = origin !== null && (await isRegisteredOrigin(env, origin));
+  if (req.method === "OPTIONS") {
+    if (!allowed) return new Response(null, { status: 204 });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        "Access-Control-Max-Age": "600",
+        Vary: "Origin",
+      },
+    });
+  }
+  const res = await handle();
+  if (!allowed) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("Access-Control-Allow-Origin", origin);
+  out.headers.append("Vary", "Origin");
+  return out;
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    return route(req, env);
+    return withCors(req, env, () => route(req, env));
   },
   async scheduled(_c: ScheduledController, _env: Env): Promise<void> {},
 } satisfies ExportedHandler<Env>;
