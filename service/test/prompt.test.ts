@@ -1,0 +1,44 @@
+import { expect, it } from "vitest";
+import { buildSystem, buildTools, describeTrigger } from "../src/prompt";
+import type { Proposal } from "../src/contract";
+import { M } from "./fixtures";
+
+it("builds one tool per read plus the fixed tools, deterministically", () => {
+  const t = buildTools(M, { short: false });
+  expect(t.map((x) => x.name)).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "propose_actions"]);
+  expect(JSON.stringify(buildTools(M, { short: false }))).toBe(JSON.stringify(t));
+  expect(buildTools(M, { short: true }).map((x) => x.name)).toEqual(["get_attention", "propose_actions"]);
+  expect(t.every((x) => x.eager_input_streaming === true)).toBe(true);
+  expect(t[0].input_schema).toEqual(M.reads[0].params);
+});
+
+it("limits propose_actions to the manifest's actions and pages", () => {
+  const p = buildTools(M, { short: false }).find((x) => x.name === "propose_actions")!;
+  const opt = (p.input_schema as any).properties.proposals.items.properties.options.items.properties;
+  expect(opt.action.enum).toEqual(["approve_time_corrections", "send_report_reminders", "open_page", "dismiss"]);
+  expect(opt.page.enum).toEqual(M.pages.map((x) => x.id));
+});
+
+it("puts app name, pages and actions in the system prompt, and no help articles", () => {
+  const s = buildSystem(M);
+  expect(s).toContain(M.name);
+  expect(s).toContain("シフト");
+  expect(s).toContain("send_report_reminders");
+  expect(s).toContain("打刻修正");
+  expect(s).toContain("search_help");
+  expect(s).toContain("生年月日");
+  expect(buildSystem(M)).toBe(s);
+});
+
+it("describes a trigger with notes first and open proposals", () => {
+  const open = [{ id: "p1", title: "日報未提出 2名", summary: "佐藤さん・鈴木さん", priority: "low", options: [], status: "open", createdAt: 0 } as Proposal];
+  const s = describeTrigger({ kind: "login", page: "dashboard" }, { userName: "森", open, attentionTotal: 4, notes: ["欠勤連絡に反応した"], now: new Date(Date.UTC(2026, 11, 15, 0)) });
+  expect(s.startsWith("[その間のできごと]\n- 欠勤連絡に反応した")).toBe(true);
+  expect(s).toContain("[きっかけ: login] 森さんがログインしました。表示中の画面: dashboard");
+  expect(s).toContain("4件");
+  expect(s).toContain("[未処理の提案（1件）]\n- 日報未提出 2名: 佐藤さん・鈴木さん");
+  expect(s).toContain("2026/12/15");
+  const q = describeTrigger({ kind: "user_message", text: "有給は？" }, { userName: "森", open: [], notes: [], now: new Date() });
+  expect(q.startsWith("[きっかけ: user_message] 森さんからの質問・依頼:\n有給は？")).toBe(true);
+  expect(q).toContain("[未処理の提案（0件）]\nなし");
+});
