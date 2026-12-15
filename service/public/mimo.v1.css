@@ -114,3 +114,4 @@
   .agent-char.thinking::before { animation: none; opacity: .6; }
 }
 .agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }
+.agent-card-detail { font-size: 12px; color: #4b5263; background: #f6f7f9; border-radius: 6px; padding: 5px 8px; margin: 6px 0 2px; }

@@ -62,7 +62,8 @@ export type ClientProposal = {
   title: string;
   summary: string;
   priority: Priority;
-  options: { id: string; label: string; action: string; page?: string }[];
+  /** detail: free text the action would send (e.g. a message), shown on the card. */
+  options: { id: string; label: string; action: string; page?: string; detail?: string }[];
 };
 
 export type AgentEvent =

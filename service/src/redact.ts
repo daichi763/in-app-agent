@@ -9,17 +9,50 @@ const PREFECTURES =
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const INTL_PHONE = /\+81[\s-]?\(?\d{1,4}\)?[\s-]?\d{1,4}[\s-]?\d{3,4}/g;
-// Starts with 0, digits and single hyphens/parentheses, 10–11 digits in all.
-const DOMESTIC_PHONE = /(?<![\d.:/+-])0[\d()-]{8,14}\d(?![\d.:/-])/g;
+// Starts with 0 or an area code in parentheses; digits, hyphens, parentheses and single spaces; 10–11 digits in all.
+const DOMESTIC_PHONE = /(?<![\d.+-])(?:\(0\d{1,4}\) ?|0)(?:[\d()-]| (?=[\d(]))*\d(?![\d.-])/g;
 const POSTAL_AND_ADDRESS = new RegExp(`(?:〒\\s*)?(?<![\\d-])\\d{3}-\\d{4}(?![\\d-])(?:(\\s*)(?:${PREFECTURES})[^、。,，\\n]*)?`, "g");
 
+/**
+ * Same length as the input (one UTF-16 unit for one): full-width digits, parentheses,
+ * plus and spaces become ASCII and every dash-like mark becomes "-", so one set of
+ * patterns covers what a Japanese IME types. Matches are cut from the original text.
+ */
+function normalize(text: string): string {
+  return text.replace(/[０-９（）＋　－−‐‑‒–—―ー]/g, (c) => {
+    const code = c.charCodeAt(0);
+    if (code >= 0xff10 && code <= 0xff19) return String.fromCharCode(code - 0xfee0);
+    return ({ "（": "(", "）": ")", "＋": "+", "　": " " } as Record<string, string>)[c] ?? "-";
+  });
+}
+
+type Hit = { start: number; end: number; out: string };
+
 export function redact(text: string): string {
-  return text
-    .replace(EMAIL, MASK)
-    .replace(INTL_PHONE, MASK)
-    .replace(DOMESTIC_PHONE, (m) => {
-      const digits = m.replace(/\D/g, "").length;
-      return digits >= 10 && digits <= 11 && !/--|\(\(|\)\)/.test(m) ? MASK : m;
-    })
-    .replace(POSTAL_AND_ADDRESS, (_m, gap: string | undefined) => (gap === undefined ? MASK : `${MASK}${gap}${MASK}`));
+  const norm = normalize(text);
+  const hits: Hit[] = [];
+  const free = (start: number, end: number) => hits.every((h) => end <= h.start || start >= h.end);
+  const scan = (re: RegExp, out: (m: RegExpExecArray) => string | null) => {
+    for (const m of norm.matchAll(re)) {
+      const start = m.index!;
+      const end = start + m[0].length;
+      const o = out(m);
+      if (o !== null && free(start, end)) hits.push({ start, end, out: o });
+    }
+  };
+  scan(EMAIL, () => MASK);
+  scan(INTL_PHONE, () => MASK);
+  scan(DOMESTIC_PHONE, (m) => {
+    const digits = m[0].replace(/\D/g, "").length;
+    return digits >= 10 && digits <= 11 && !/--|\(\(|\)\)/.test(m[0]) ? MASK : null;
+  });
+  scan(POSTAL_AND_ADDRESS, (m) => (m[1] === undefined ? MASK : `${MASK}${m[1]}${MASK}`));
+  hits.sort((a, b) => a.start - b.start);
+  let out = "";
+  let at = 0;
+  for (const h of hits) {
+    out += text.slice(at, h.start) + h.out;
+    at = h.end;
+  }
+  return out + text.slice(at);
 }

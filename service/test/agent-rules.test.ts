@@ -92,3 +92,19 @@ it("user_message explains there is no AI, or that the budget is used up", async 
   expect(b.text).toContain("今月のAI利用枠を使い切ったため、質問にはお答えできません。");
   expect(b.text).toContain("https://help.test");
 });
+
+it("does not repeat an item the AI already turned into a card (same action and params)", async () => {
+  const store = newStore();
+  // An AI-made card has no kind; its option matches gap's suggested action (keys in another order).
+  store.proposals.set("p1", {
+    id: "p1", title: "早番の欠員", summary: "伊藤さんが欠勤", priority: "high", status: "open", createdAt: 1,
+    options: [{ id: "p1o1", label: "連絡する", action: "contact_shift_candidates", params: { employee_ids: ["e3"], shift_id: "s1" } }],
+  });
+  store.seq = 1;
+  const login = await run({ kind: "login", page: "dashboard" }, [gap, tc], store);
+  expect(login.cards.map((c: any) => c.title)).toEqual(["打刻修正の承認待ち 2件"]);
+  expect(login.text).toContain("いま対応が必要なことが2件あります");
+  store.proposals.get("p1")!.status = "done";
+  const event = await run({ kind: "external_event", text: "欠勤連絡" }, [gap], store);
+  expect(event.cards).toEqual([]);
+});

@@ -160,6 +160,17 @@ async function main() {
       expect((await title()) === "12/16 遅番に欠員 1名", `先頭のカード: ${await title()}`);
     });
 
+    await check("9. 再読み込みしてもあいさつは繰り返さず、残りのカードが戻る", async () => {
+      const logins = turns.filter((k) => k === "login").length;
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector(".agent-badge.show")?.textContent === "4", null, { timeout: 15000 });
+      await sleep(1500);
+      expect(turns.filter((k) => k === "login").length === logins, "再読み込みで login が送られた");
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      expect((await title()) === "12/16 遅番に欠員 1名", `戻ったカード: ${await title()}`);
+    });
+
     await check("7. 通行証が切れてから押しても、結果の文が出る", async () => {
       // ブラウザの時計がずれていて期限を信じた、という場合を作る（サービスの 401 から取り直す道を通す）
       await page.route("**/mimo/token", async (route) => {
@@ -184,6 +195,11 @@ async function main() {
       await waitLog("残り3件です", 15000);
       for (const label of ["承認する", "本人に連絡する", "リマインドを送る"]) {
         await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+        if (label === "本人に連絡する") {
+          await page.locator(".agent-options button", { hasText: label }).waitFor();
+          const detail = await page.locator(".agent-card-detail").innerText();
+          expect(detail.includes("月末までは定時での退勤をお願いします"), `送る文がカードに出ていない: ${detail}`);
+        }
         await press(label);
         await sleep(300);
       }

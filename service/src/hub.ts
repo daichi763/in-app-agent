@@ -4,7 +4,10 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./contract";
 import { CALLER_HEADER, type Caller } from "./session";
 
-type Conn = { writer: WritableStreamDefaultWriter<Uint8Array> };
+type Conn = { writer: WritableStreamDefaultWriter<Uint8Array>; admin: boolean };
+
+/** Set by the Worker (never by the browser): "1" when the caller's role is an admin role. */
+export const ADMIN_HEADER = "X-Mimo-Admin";
 
 const enc = new TextEncoder();
 const PING_MS = 30_000;
@@ -19,7 +22,7 @@ export class TenantHub extends DurableObject<Env> {
     if (path === "/v1/stream") {
       const raw = req.headers.get(CALLER_HEADER);
       if (!raw) return Response.json({ error: "forbidden" }, { status: 403 });
-      return this.open((JSON.parse(decodeURIComponent(raw)) as Caller).passport.user_id);
+      return this.open((JSON.parse(decodeURIComponent(raw)) as Caller).passport.user_id, req.headers.get(ADMIN_HEADER) === "1");
     }
     if (path === "/deliver") {
       const { text, user_ids } = (await req.json()) as { text: string; user_ids?: string[] };
@@ -28,9 +31,9 @@ export class TenantHub extends DurableObject<Env> {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
-  private open(userId: string): Response {
+  private open(userId: string, admin: boolean): Response {
     const { readable, writable } = new TransformStream<Uint8Array>();
-    const conn: Conn = { writer: writable.getWriter() };
+    const conn: Conn = { writer: writable.getWriter(), admin };
     const set = this.conns.get(userId) ?? new Set();
     set.add(conn);
     this.conns.set(userId, set);
@@ -68,7 +71,7 @@ export class TenantHub extends DurableObject<Env> {
     const chunk = `data: ${JSON.stringify({ type: "external_event", text })}\n\n`;
     const targets = userIds ? userIds.filter((u) => this.conns.has(u)) : [...this.conns.keys()];
     const writes: Promise<boolean>[] = [];
-    for (const u of targets) for (const c of this.conns.get(u) ?? []) writes.push(this.write(u, c, chunk));
+    for (const u of targets) for (const c of this.conns.get(u) ?? []) if (userIds || c.admin) writes.push(this.write(u, c, chunk));
     return (await Promise.all(writes)).filter(Boolean).length;
   }
 }

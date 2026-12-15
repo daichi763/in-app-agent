@@ -8,13 +8,16 @@ import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
 import type { AgentEvent, Env, Passport, Proposal, Trigger } from "./contract";
 import { anthropicModelClient } from "./model";
-import { openProposals, toClient, type ProposalStore } from "./proposals";
+import { openProposals, paramsFit, toClient, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
 export const RETENTION_MS = 30 * 86_400_000;
 
-type Room = { messages: unknown[]; notes: string[]; store: ProposalStore; lastActive: number };
-type Stored = { messages: unknown[]; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number };
+type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number };
+type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number };
+
+const KEEP_CLOSED = 50; // closed cards kept so rules do not show the same item again
+const KEEP_NOTES = 20;
 
 /** What the Worker hands to the room after checking the passport. */
 export type Caller = { passport: Passport; token: string; app: AppRecord };
@@ -32,14 +35,32 @@ export class MimoSession extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const s = await ctx.storage.get<Stored>("state");
-      if (s) this.room = { messages: s.messages, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive };
+      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive };
     });
+  }
+
+  /** Nothing in the room outlives 30 days, even for a user who is active every day (design 9). */
+  private prune(now: number): void {
+    const r = this.room;
+    const cutoff = now - RETENTION_MS;
+    if (!r.messages.length) r.messagesSince = undefined;
+    else r.messagesSince ??= now;
+    if (r.messagesSince !== undefined && r.messagesSince < cutoff) {
+      r.messages = [];
+      r.messagesSince = undefined;
+    }
+    r.notes = r.notes.slice(-KEEP_NOTES);
+    const cards = [...r.store.proposals.values()].filter((p) => p.createdAt >= cutoff);
+    const closed = cards.filter((p) => p.status !== "open").sort((a, b) => b.createdAt - a.createdAt).slice(0, KEEP_CLOSED);
+    const keep = new Set([...cards.filter((p) => p.status === "open"), ...closed].map((p) => p.id));
+    for (const id of r.store.proposals.keys()) if (!keep.has(id)) r.store.proposals.delete(id);
   }
 
   private async save(): Promise<void> {
     const r = this.room;
     r.lastActive = Date.now();
-    const s: Stored = { messages: r.messages, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive };
+    this.prune(r.lastActive);
+    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive };
     await this.ctx.storage.put("state", s);
     await this.ctx.storage.setAlarm(r.lastActive + RETENTION_MS);
   }
@@ -75,7 +96,7 @@ export class MimoSession extends DurableObject<Env> {
           console.error("[turn]", e);
           emit({ type: "error", text: "うまく処理できませんでした。少し待ってからもう一度お試しください。" });
         } finally {
-          await this.save();
+          await this.save().catch((e) => console.error("[save]", e)); // the stream must still end
           emit({ type: "done" });
           await writer.close().catch(() => {});
         }
@@ -133,15 +154,22 @@ export class MimoSession extends DurableObject<Env> {
         try {
           // Read the manifest now: an action removed since the card was made must not run.
           const manifest = await cachedManifest(this.env, client, caller.app.app_id, { fresh: true });
-          if (!manifest.actions.some((a) => a.name === o.action)) {
-            return reply({ ok: false, message: "この操作は今は使えません。", kind: "executed" });
+          // Gone, or its params no longer fit: it can never succeed, so the card is closed.
+          if (!paramsFit(manifest, o.action, o.params)) {
+            result = { ok: false, message: "この操作は今は使えません。" };
+          } else {
+            result = await client.action(o.action, o.params ?? {}, `${p.id}:${o.id}`);
           }
-          result = await client.action(o.action, o.params ?? {}, `${p.id}:${o.id}`);
         } catch (e) {
           if (!(e instanceof AppError)) throw e;
           console.error("[choose]", e.status, e.message);
-          result = { ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。" };
-          close = false; // the button can be pressed again
+          if (e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status)) {
+            // The app refused (permission, stale params): pressing again would fail again.
+            result = { ok: false, message: "この操作は実行できませんでした。権限や内容をアプリの画面で確かめてください。" };
+          } else {
+            result = { ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。" };
+            close = false; // 5xx, timeout, unreachable: the button can be pressed again
+          }
         }
       }
       if (close) p.status = o.action === "dismiss" ? "dismissed" : "done";

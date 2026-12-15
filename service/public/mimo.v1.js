@@ -23,16 +23,18 @@
   document.head.append(css);
 
   // ---------- 通行証 ----------
-  let passport = null; // { token, exp }
+  let passport = null; // { token, exp, margin }
   let fetching = null;
+  // Renewed once half its life is gone (at least 60 s before the end), so a turn that runs
+  // long inside the service still carries a valid passport to the app.
   async function freshToken(force = false) {
-    if (!force && passport && passport.exp - 60 > Date.now() / 1000) return passport.token;
+    if (!force && passport && passport.exp - passport.margin > Date.now() / 1000) return passport.token;
     fetching ??= fetch(TOKEN_URL, { method: "POST", credentials: "same-origin" })
       .then((r) => {
         if (!r.ok) throw new Error(`token ${r.status}`);
         return r.json();
       })
-      .then((p) => (passport = p))
+      .then((p) => (passport = { ...p, margin: Math.max(60, (p.exp - Date.now() / 1000) / 2) }))
       .finally(() => (fetching = null));
     return (await fetching).token;
   }
@@ -48,6 +50,16 @@
     const res = await send(false);
     if (res.status !== 401) return res;
     return send(true);
+  }
+
+  /** app:tenant:user from the passport (read only, for keys; the service checks it). */
+  function whoAmI() {
+    try {
+      const p = JSON.parse(atob(passport.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+      return `${p.app_id}:${p.tenant_id}:${p.user_id}`;
+    } catch {
+      return cfg.app || "";
+    }
   }
 
   const pageName = () => document.body.dataset.mimoPage || document.title;
@@ -191,7 +203,13 @@
       b.addEventListener("click", () => choose(p, o, opts));
       opts.append(b);
     });
-    card.append(title, summary, opts);
+    const details = p.options.filter((o) => o.detail).map((o) => {
+      const d = document.createElement("div");
+      d.className = "agent-card-detail";
+      d.textContent = `${o.label}：「${o.detail}」`;
+      return d;
+    });
+    card.append(title, summary, ...details, opts);
     ui.cardSlot.append(card);
   }
 
@@ -410,7 +428,14 @@
     } catch {
       // 次のきっかけで取り戻す
     }
-    setTimeout(() => turn({ kind: "login", page: pageName() }), 700);
+    // A reload or the next page of a multi-page app is not a new login: greet once per tab and user.
+    const key = `mimo:greeted:${whoAmI()}`;
+    if (sessionStorage.getItem(key)) {
+      if (queue.length) renderCard();
+    } else {
+      sessionStorage.setItem(key, "1");
+      setTimeout(() => turn({ kind: "login", page: pageName() }), 700);
+    }
     listen();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });

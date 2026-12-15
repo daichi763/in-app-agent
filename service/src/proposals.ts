@@ -30,6 +30,12 @@ function validatorFor(m: Manifest, action: string): Validator | undefined {
   return byName.get(action);
 }
 
+/** True when params still fit the action's schema in this manifest (false when the action is gone). */
+export function paramsFit(m: Manifest, action: string, params: Record<string, unknown> | undefined): boolean {
+  const v = validatorFor(m, action);
+  return !!v && v.validate(params ?? {}).valid;
+}
+
 export function validateProposals(input: unknown, m: Manifest): { ok: true; proposals: ProposalInput[] } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const list = isObj(input) ? input.proposals : undefined;
@@ -107,8 +113,19 @@ export function toClient(p: Proposal): ClientProposal {
     title: p.title,
     summary: p.summary,
     priority: p.priority,
-    options: p.options.map((o) => ({ id: o.id, label: o.label, action: o.action, ...(o.page !== undefined ? { page: o.page } : {}) })),
+    options: p.options.map((o) => {
+      const detail = freeText(o.params);
+      return { id: o.id, label: o.label, action: o.action, ...(o.page !== undefined ? { page: o.page } : {}), ...(detail ? { detail } : {}) };
+    }),
   };
+}
+
+/** Text the AI wrote into the params (a message, a note): the user sees it before pressing. Ids stay hidden. */
+function freeText(params: Record<string, unknown> | undefined): string | undefined {
+  const texts = Object.entries(params ?? {})
+    .filter(([k, v]) => typeof v === "string" && v.trim() && !/(^|_)ids?$/i.test(k))
+    .map(([, v]) => v as string);
+  return texts.length ? texts.join(" / ") : undefined;
 }
 
 export function openProposals(store: ProposalStore): Proposal[] {

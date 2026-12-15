@@ -16,6 +16,16 @@ async function say(emit: Emit, text: string, typingMs: number): Promise<void> {
   }
 }
 
+const BUILTIN = new Set<string>(["open_page", "dismiss"]);
+
+/** Same JSON whatever the key order. */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+const job = (action: string, params: unknown) => `${action}|${stable(params ?? {})}`;
+
 function toProposal(item: AttentionItem): ProposalInput {
   const options: ProposalInput["options"] = item.suggested_actions.slice(0, LIMITS.options).map((a) =>
     a.action === "open_page"
@@ -47,10 +57,16 @@ export async function runRulesTurn(ctx: {
   // Items already turned into a card are not shown again: at login only open
   // cards count (a new login may show a dismissed item again); during a session
   // every card counts, so a dismissed item does not come back on the next event.
+  // A card made by the AI has no kind, so an item also counts as shown when one of its
+  // actions (with the same params) is already on a card: no second button for one job.
   const freshItems = async (scope: "open" | "all") => {
-    const shown = new Set((scope === "open" ? openProposals(store) : [...store.proposals.values()]).map((p) => p.kind));
+    const cards = scope === "open" ? openProposals(store) : [...store.proposals.values()];
+    const kinds = new Set(cards.map((p) => p.kind));
+    const jobs = new Set(cards.flatMap((p) => p.options.filter((o) => !BUILTIN.has(o.action)).map((o) => job(o.action, o.params))));
     const { items } = await ctx.attention();
-    return items.filter((i) => !shown.has(i.id)).slice(0, LIMITS.proposals);
+    return items
+      .filter((i) => !kinds.has(i.id) && !i.suggested_actions.some((a) => !BUILTIN.has(a.action) && jobs.has(job(a.action, a.params))))
+      .slice(0, LIMITS.proposals);
   };
   const show = (items: AttentionItem[]) => emit({ type: "proposals", proposals: registerProposals(store, items.map(toProposal), Date.now()) });
 

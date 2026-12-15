@@ -1,9 +1,10 @@
 import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./auth";
-import { getApp, isRegisteredOrigin } from "./apps";
+import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
 import { redact } from "./redact";
 import type { Env, Passport, Trigger } from "./contract";
 import { CALLER_HEADER, RETENTION_MS, type Caller } from "./session";
+import { ADMIN_HEADER } from "./hub";
 
 export { MimoSession } from "./session";
 export { TenantHub } from "./hub";
@@ -62,9 +63,18 @@ function validTrigger(t: any): t is Trigger {
 async function toHub(req: Request, env: Env): Promise<Response> {
   const caller = await authenticate(req, env);
   if (caller instanceof Response) return caller;
-  const { app_id, tenant_id } = caller.passport;
+  const { app_id, tenant_id, role } = caller.passport;
+  // Events without user_ids go to admins only (design 6.6); the app's manifest names the admin roles.
+  let admin = false;
+  try {
+    admin = (await cachedManifest(env, new AppClient(caller.app, caller.token), app_id)).admin_roles.includes(role);
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+  }
   const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(`${app_id}:${tenant_id}`));
-  return stub.fetch("https://hub/v1/stream", { headers: { [CALLER_HEADER]: encodeURIComponent(JSON.stringify(caller)) } });
+  return stub.fetch("https://hub/v1/stream", {
+    headers: { [CALLER_HEADER]: encodeURIComponent(JSON.stringify(caller)), [ADMIN_HEADER]: admin ? "1" : "0" },
+  });
 }
 
 /** Body of POST /v1/events (design 6.6). */

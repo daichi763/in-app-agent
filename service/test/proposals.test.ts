@@ -62,3 +62,17 @@ it("lists only open proposals", () => {
   store.proposals.get("p1")!.status = "done";
   expect(openProposals(store).map((p) => p.id)).toEqual(["p2"]);
 });
+
+it("shows free text the user would send (not ids) on the option before it is pressed", () => {
+  const store: ProposalStore = { seq: 0, proposals: new Map() };
+  const [c] = registerProposals(store, [{
+    title: "残業の連絡", summary: "中村さんの残業", priority: "normal",
+    options: [
+      { label: "本人に連絡する", action: "send_notice", params: { employee_ids: ["e8"], message: "月末までは定時での退勤をお願いします。" } },
+      { label: "承認する", action: "approve_time_corrections", params: { record_ids: ["tc1"], shift_id: "s1" } },
+    ],
+  }], 1);
+  expect(c.options[0].detail).toBe("月末までは定時での退勤をお願いします。");
+  expect(c.options[1].detail).toBeUndefined();
+  expect(JSON.stringify(c)).not.toContain("e8");
+});

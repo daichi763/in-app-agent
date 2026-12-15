@@ -124,8 +124,39 @@ it("refuses an action that disappeared from the manifest", async () => {
   await login(tok);
   manifest = { ...manifest, version: "next", actions: manifest.actions.filter((a) => a.name !== "send_report_reminders") };
   const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
-  expect(r).toMatchObject({ ok: false, message: "この操作は今は使えません。", remaining: 1, open: true });
+  expect(r).toMatchObject({ ok: false, message: "この操作は今は使えません。", remaining: 0, open: false });
   expect(actionCalls).toHaveLength(0);
+});
+
+it("refuses a card whose params no longer fit the action's schema", async () => {
+  const tok = await passport();
+  await login(tok);
+  manifest = {
+    ...manifest,
+    version: "next",
+    actions: manifest.actions.map((a) =>
+      a.name === "send_report_reminders" ? { ...a, params: { type: "object", required: ["employee_ids", "date"], properties: { employee_ids: { type: "array" }, date: { type: "string" } } } } : a,
+    ),
+  };
+  const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
+  expect(r).toMatchObject({ ok: false, message: "この操作は今は使えません。", remaining: 0, open: false });
+  expect(actionCalls).toHaveLength(0);
+});
+
+it("closes the card when the app refuses the request (4xx); only 5xx and timeouts can be retried", async () => {
+  const tok = await passport();
+  await login(tok);
+  actionReply = () => Response.json({ error: "forbidden" }, { status: 403 });
+  const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
+  expect(r).toMatchObject({ ok: false, message: "この操作は実行できませんでした。権限や内容をアプリの画面で確かめてください。", remaining: 0, open: false });
+});
+
+it.each([401, 408, 429])("keeps the card open when the app answers %i (it can pass on a later try)", async (status) => {
+  const tok = await passport();
+  await login(tok);
+  actionReply = () => new Response("later", { status });
+  const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
+  expect(r).toMatchObject({ ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。", remaining: 1, open: true });
 });
 
 it("dismiss and open_page never call the app", async () => {
@@ -192,4 +223,39 @@ it("alarm wipes the room and cron purges old logs", async () => {
   await worker.scheduled({ cron: "17 3 * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController, env, {} as ExecutionContext);
   const left = await env.DB.prepare("SELECT proposal_id FROM proposal_log WHERE tenant_id = ?").bind(tenant).all<any>();
   expect(left.results.map((r) => r.proposal_id)).toEqual(["p00"]);
+});
+
+it("prunes the room on save: nothing older than 30 days, closed cards and notes bounded", async () => {
+  const tok = await passport();
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`));
+  const day = 86_400_000;
+  await runInDurableObject(stub as any, async (obj: any) => {
+    const card = (id: string, status: string, createdAt: number) => ({ id, title: "t", summary: "s", priority: "low", status, createdAt, options: [] });
+    obj.room.store.proposals.set("old", card("old", "open", Date.now() - 31 * day));
+    for (let i = 0; i < 60; i++) obj.room.store.proposals.set(`c${i}`, card(`c${i}`, "done", Date.now() - 1000 + i));
+    obj.room.messages = [{ role: "user", content: "古い会話" }];
+    obj.room.messagesSince = Date.now() - 31 * day;
+    obj.room.notes = Array.from({ length: 30 }, (_, i) => `note${i}`);
+  });
+  await post("/v1/turn", { trigger: { kind: "user_message", text: "こんにちは" } }, tok).then((r) => r.text());
+  await runInDurableObject(stub as any, async (_obj: any, ctx: DurableObjectState) => {
+    const s = await ctx.storage.get<any>("state");
+    const ids = s.proposals.map(([id]: [string]) => id);
+    expect(ids).not.toContain("old");
+    expect(ids.filter((id: string) => id.startsWith("c"))).toHaveLength(50);
+    expect(ids).toContain("c59");
+    expect(s.notes).toHaveLength(20);
+    expect(s.notes.at(-1)).toBe("note29");
+    expect(s.messages).toEqual([]);
+  });
+});
+
+it("ends the turn stream even when saving fails", async () => {
+  const tok = await passport();
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`));
+  await runInDurableObject(stub as any, async (_obj: any, ctx: DurableObjectState) => {
+    vi.spyOn(ctx.storage, "put").mockRejectedValue(new Error("storage full"));
+  });
+  const got = await events(await post("/v1/turn", { trigger: { kind: "user_message", text: "こんにちは" } }, tok));
+  expect(got.at(-1)).toEqual({ type: "done" });
 });
