@@ -1,4 +1,8 @@
-import { SELF, env, runInDurableObject } from "cloudflare:test";
+import * as cfTest from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
+
+// The typed generic recurses too deeply for tsc on this Env; tests only need `any`.
+const runInDurableObject = (cfTest as any).runInDurableObject as (stub: unknown, fn: (obj: any, ctx: DurableObjectState) => Promise<void>) => Promise<void>;
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { signPassport } from "../src/auth";
 import type { AgentEvent, AttentionItem, Manifest } from "../src/contract";
