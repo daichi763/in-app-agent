@@ -1,3 +1,5 @@
+import { AuthError, appSecret, verifySignedRequest } from "./auth";
+import { parseBudgetBody, setBudget } from "./budget";
 import type { Env } from "./contract";
 
 export { MimoSession } from "./session";
@@ -6,9 +8,33 @@ export { TenantHub } from "./hub";
 export const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
+/** App-to-service call: X-Mimo-App names the app, its key signs the body. */
+async function verifyAppRequest(req: Request, env: Env): Promise<{ app_id: string; body: string } | null> {
+  const appId = req.headers.get("X-Mimo-App") ?? "";
+  const app = await env.DB.prepare("SELECT secret_name FROM apps WHERE app_id = ?").bind(appId).first<{ secret_name: string }>();
+  const secret = app && appSecret(env, app.secret_name);
+  if (!secret) return null;
+  try {
+    return { app_id: appId, body: await verifySignedRequest(req, secret) };
+  } catch (e) {
+    if (e instanceof AuthError) return null;
+    throw e;
+  }
+}
+
 async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   if (req.method === "GET" && url.pathname === "/v1/health") return json({ ok: true });
+
+  const budgetPath = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/budget$/);
+  if (req.method === "PUT" && budgetPath) {
+    const appId = await verifyAppRequest(req, env);
+    if (!appId) return json({ error: "signature_invalid" }, 401);
+    const yen = parseBudgetBody(appId.body);
+    if (yen === null) return json({ error: "bad_request" }, 400);
+    await setBudget(env, appId.app_id, decodeURIComponent(budgetPath[1]), yen);
+    return json({ ok: true });
+  }
   return json({ error: "not_found" }, 404);
 }
 
