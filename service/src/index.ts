@@ -1,6 +1,7 @@
 import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./auth";
 import { getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
+import { redact } from "./redact";
 import type { Env, Passport, Trigger } from "./contract";
 import { CALLER_HEADER, RETENTION_MS, type Caller } from "./session";
 
@@ -57,6 +58,28 @@ function validTrigger(t: any): t is Trigger {
   return str(t.proposalTitle, 100) && str(t.optionLabel, 100) && str(t.result);
 }
 
+/** Opens the caller's event stream on their tenant's hub. */
+async function toHub(req: Request, env: Env): Promise<Response> {
+  const caller = await authenticate(req, env);
+  if (caller instanceof Response) return caller;
+  const { app_id, tenant_id } = caller.passport;
+  const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(`${app_id}:${tenant_id}`));
+  return stub.fetch("https://hub/v1/stream", { headers: { [CALLER_HEADER]: encodeURIComponent(JSON.stringify(caller)) } });
+}
+
+/** Body of POST /v1/events (design 6.6). */
+function parseEvent(body: string, appId: string): { tenant_id: string; text: string; user_ids?: string[] } | null {
+  let e: any;
+  try {
+    e = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (e?.app_id !== appId || !str(e.tenant_id, 200) || !e.tenant_id || !str(e.text, 500) || !e.text.trim()) return null;
+  if (e.user_ids !== undefined && !(Array.isArray(e.user_ids) && e.user_ids.length <= 500 && e.user_ids.every((u: unknown) => str(u, 200)))) return null;
+  return { tenant_id: e.tenant_id, text: e.text, ...(e.user_ids ? { user_ids: e.user_ids } : {}) };
+}
+
 /** Hands an authenticated request to the caller's own room. */
 async function toRoom(req: Request, env: Env, path: string, body?: string): Promise<Response> {
   const caller = await authenticate(req, env);
@@ -93,6 +116,16 @@ async function route(req: Request, env: Env): Promise<Response> {
     return toRoom(req, env, "/v1/choose", JSON.stringify({ proposalId: body.proposalId, optionId: body.optionId }));
   }
   if (req.method === "GET" && url.pathname === "/v1/state") return toRoom(req, env, "/v1/state");
+  if (req.method === "GET" && url.pathname === "/v1/stream") return toHub(req, env);
+  if (req.method === "POST" && url.pathname === "/v1/events") {
+    const signed = await verifyAppRequest(req, env);
+    if (!signed) return json({ error: "signature_invalid" }, 401);
+    const e = parseEvent(signed.body, signed.app_id);
+    if (!e) return json({ error: "bad_request" }, 400);
+    const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(`${signed.app_id}:${e.tenant_id}`));
+    const r = await stub.fetch("https://hub/deliver", { method: "POST", body: JSON.stringify({ text: redact(e.text), user_ids: e.user_ids }) });
+    return json(await r.json(), 202);
+  }
 
   const budgetPath = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/budget$/);
   if (req.method === "PUT" && budgetPath) {
