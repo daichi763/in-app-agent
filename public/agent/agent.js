@@ -66,8 +66,10 @@ export function createAgent({ onStateChange, onNavigate }) {
   function scheduleClose(ms = 4000) {
     clearTimeout(closeTimer);
     closeTimer = setTimeout(() => {
-      // 入力中・カーソルを乗せている間は閉じない
-      if (ui.panel.matches(":hover") || document.activeElement === ui.input || queue.length || busy) return;
+      // 新しい提案が来た・応答中なら閉じない（その流れが次の閉じ方を決める）
+      if (mode !== "active" || queue.length || busy) return;
+      // 入力中・カーソルを乗せている間は待ち、離れたら閉じる
+      if (ui.panel.matches(":hover") || document.activeElement === ui.input) return scheduleClose(1500);
       goHome();
     }, ms);
   }
@@ -141,6 +143,15 @@ export function createAgent({ onStateChange, onNavigate }) {
     ui.cardSlot.append(card);
   }
 
+  // 急ぐものから並べる。いま画面に出ているカードは、押し間違いを防ぐため差し替えない。
+  const RANK = { high: 0, normal: 1, low: 2 };
+  function enqueue(cards, keepCurrent) {
+    const showing = keepCurrent && queue.length ? queue.slice(0, 1) : [];
+    const rest = [...queue.slice(showing.length), ...cards];
+    rest.sort((a, b) => (RANK[a.priority] ?? 1) - (RANK[b.priority] ?? 1)); // 安定ソートなので同じ急ぎ度は届いた順
+    queue = [...showing, ...rest];
+  }
+
   // ---------- 操作 ----------
   async function choose(p, o, opts) {
     opts.querySelectorAll("button").forEach((b) => (b.disabled = true));
@@ -211,9 +222,10 @@ export function createAgent({ onStateChange, onNavigate }) {
             ui.log.scrollTop = ui.log.scrollHeight;
           }
           if (e.type === "proposals") {
+            const wasShowing = mode === "active";
             await ensureOpen();
             if (!queue.length) batch = { total: 0, done: 0 };
-            queue.push(...e.proposals);
+            enqueue(e.proposals, wasShowing);
             batch.total += e.proposals.length;
             currentMsg = null;
             renderCard();
