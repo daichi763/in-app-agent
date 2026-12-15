@@ -14,6 +14,7 @@ export function createAgent({ onStateChange, onNavigate }) {
   let batch = { total: 0, done: 0 };
   let snoozedUntil = 0;
   let closeTimer = null;
+  let leaving = false; // 「後で」を押してから隅に戻るまでの間
   let currentMsg = null;
 
   // ---------- 位置と移動 ----------
@@ -43,6 +44,7 @@ export function createAgent({ onStateChange, onNavigate }) {
 
   function activate() {
     clearTimeout(closeTimer);
+    leaving = false;
     hidePeek();
     if (mode === "active") return Promise.resolve();
     mode = "active";
@@ -57,6 +59,7 @@ export function createAgent({ onStateChange, onNavigate }) {
 
   function goHome() {
     clearTimeout(closeTimer);
+    leaving = false;
     mode = "home";
     ui.panel.classList.remove("open");
     setTimeout(() => place(homePos()), 200);
@@ -64,6 +67,7 @@ export function createAgent({ onStateChange, onNavigate }) {
   }
 
   function scheduleClose(ms = 4000) {
+    if (leaving) return; // すでに「後で」で戻る途中
     clearTimeout(closeTimer);
     closeTimer = setTimeout(() => {
       // 新しい提案が来た・応答中なら閉じない（その流れが次の閉じ方を決める）
@@ -249,11 +253,14 @@ export function createAgent({ onStateChange, onNavigate }) {
   }
 
   function later() {
+    // 連打しても、案内は1回だけ
+    if (mode !== "active" || leaving) return;
+    leaving = true;
     clearTimeout(closeTimer);
     snoozedUntil = Date.now() + 2 * 60 * 1000;
     const n = queue.length;
     addMsg(n ? `では後ほど。残り${n}件は、右下の私を押せばいつでも再開できます。` : "では後ほど。必要なときは右下の私を押してください。");
-    setTimeout(goHome, 1300);
+    closeTimer = setTimeout(goHome, 1300); // この間にキャラクターを押せば取り消される
   }
 
   // ---------- 入力 ----------
@@ -263,7 +270,7 @@ export function createAgent({ onStateChange, onNavigate }) {
   });
   const resume = async () => {
     snoozedUntil = 0;
-    if (mode === "active") return;
+    if (mode === "active") return void activate(); // 「後で」で戻る途中なら取り消す
     await activate();
     if (!queue.length) addMsg("何かお手伝いしましょうか？ 使い方やデータのことなど、何でも聞いてください。");
     renderCard();
