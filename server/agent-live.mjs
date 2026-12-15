@@ -6,7 +6,7 @@ import { HELP_ARTICLES, SERVICE_NAME } from "./knowledge.mjs";
 import { readers } from "./store.mjs";
 import { ACTIONS, PAGES, ProposeInput, registerProposals } from "./proposals.mjs";
 
-const MODEL = process.env.AGENT_MODEL || "claude-opus-5-5";
+const MODEL = process.env.AGENT_MODEL || "claude-sonnet-5-5";
 const client = new Anthropic();
 
 const SYSTEM = `あなたは勤怠・シフト管理SaaS「${SERVICE_NAME}」の管理画面に常駐するアシスタント「ミモ」です。

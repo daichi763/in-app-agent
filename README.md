@@ -30,7 +30,7 @@ http://localhost:5173 を開きます。左下の「デモ操作」で、欠勤�
 ## 仕組み
 
 ```
-ブラウザ（画面・キャラクター） ──> server/index.mjs ──> Claude（claude-opus-5-5）
+ブラウザ（画面・キャラクター） ──> server/index.mjs ──> Claude（claude-sonnet-5-5）
                                     │                    ↑ ツールでデータを読む
                                     └─ server/store.mjs（モックの業務データ）
 ```
