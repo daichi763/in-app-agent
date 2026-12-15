@@ -1,5 +1,5 @@
-// ダッシュボード側。データの表示と、エージェントとのつなぎ込みだけを担当する。
-import { createAgent } from "/agent/agent.js";
+// ダッシュボード側。データの表示だけを担当する。
+// ミモ（index.html の mimo.v1.js）とは window のイベント2つでつながる。
 
 const PAGE_TITLES = { dashboard: "ダッシュボード", attendance: "勤怠", shifts: "シフト", reports: "日報", employees: "従業員" };
 const view = document.getElementById("view");
@@ -12,6 +12,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 function render(prevKpis) {
   document.getElementById("page-title").textContent = PAGE_TITLES[page];
+  document.body.dataset.mimoPage = PAGE_TITLES[page]; // ミモが「表示中の画面」として読む
   document.getElementById("today").textContent = `${state.today.slice(0, 4)}年${md(state.today).replace("/", "月")}日（火）`;
   document.getElementById("avatar").textContent = state.user.name.slice(0, 1);
   document.getElementById("store-name").textContent = state.company;
@@ -108,13 +109,12 @@ async function refresh() {
   render(prev);
 }
 
-function go(p, { silent } = {}) {
+function go(p) {
   if (!PAGE_TITLES[p] || p === page) return;
   page = p;
   history.replaceState(null, "", `#${p}`);
   render();
   view.firstElementChild?.classList.add("focus-flash");
-  if (!silent) agent.notifyPageView(PAGE_TITLES[p]);
 }
 
 document.querySelectorAll(".sidebar nav a").forEach((a) =>
@@ -133,26 +133,13 @@ document.querySelector("[data-reset]").addEventListener("click", async () => {
   location.reload();
 });
 
-// --- エージェントとのつなぎ込み ---
-const agent = createAgent({
-  // 処理結果に合わせて画面の数字を更新する
-  onStateChange(next) {
-    const prev = state.kpis;
-    state = next;
-    render(prev);
-  },
-  // 「詳細を見る」などの画面移動
-  onNavigate(p) {
-    go(p, { silent: true });
-  },
-});
+// --- ミモとのつなぎ込み ---
+// 「シフト画面を開く」などの画面移動
+addEventListener("mimo:navigate-request", (e) => go(e.detail.page));
+// ミモの操作でデータが変わった
+addEventListener("mimo:state-changed", () => refresh());
 
-// 外部で起きた出来事（勤務依頼の承諾、日報の提出、デモ操作）
-new EventSource("/api/events").onmessage = async (e) => {
-  const evt = JSON.parse(e.data);
-  await refresh();
-  agent.notifyEvent(evt.text);
-};
+// 外部で起きた出来事（勤務依頼の承諾、日報の提出、デモ操作）。ミモへはサーバーからサービスに届く。
+new EventSource("/api/events").onmessage = () => refresh();
 
 await refresh();
-agent.start({ page: PAGE_TITLES[page] });

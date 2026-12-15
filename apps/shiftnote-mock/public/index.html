@@ -5,9 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>シフトノート 管理画面</title>
   <link rel="stylesheet" href="/styles.css" />
-  <link rel="stylesheet" href="/agent/agent.css" />
 </head>
-<body>
+<body data-mimo-page="ダッシュボード">
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark"></span>シフトノート</div>
@@ -43,5 +42,8 @@
   </div>
 
   <script type="module" src="/app.js"></script>
+  <!-- ミモ。integrity は scripts/sri.mjs が起動前に書き換える -->
+  <script src="http://localhost:8787/mimo.v1.js" data-app="shiftnote" data-token-url="/mimo/token" data-service="http://localhost:8787"
+    integrity="sha384-YK3KEr6bbLA6FrXtiII9ukN/jqjeZ6AsC/5GWNv4pZl9Mo/NvDWMiGcpIcDndz1h" crossorigin="anonymous" async></script>
 </body>
 </html>

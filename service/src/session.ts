@@ -112,7 +112,14 @@ export class MimoSession extends DurableObject<Env> {
     if (p.status !== "open" || this.inFlight.has(p.id)) return json({ ok: false, message: "この提案はすでに処理済みです。" }, 409);
 
     const reply = (r: { ok: boolean; message?: string; kind: "executed" | "navigate"; page?: string }) =>
-      json({ ...r, proposalTitle: p.title, optionLabel: o.label, remaining: openProposals(this.room.store).length });
+      json({
+        ...r,
+        proposalTitle: p.title,
+        optionLabel: o.label,
+        remaining: openProposals(this.room.store).length,
+        // still open: the widget keeps the card and its buttons, and reports nothing to the AI
+        open: p.status === "open",
+      });
     if (o.action === "open_page") return reply({ ok: true, kind: "navigate", page: o.page });
 
     this.inFlight.add(p.id);

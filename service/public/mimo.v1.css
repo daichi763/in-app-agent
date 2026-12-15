@@ -113,3 +113,4 @@
   .agent-blob, .agent-eye, .agent-char.talking .agent-blob { animation: none; }
   .agent-char.thinking::before { animation: none; opacity: .6; }
 }
+.agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }

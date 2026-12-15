@@ -1,5 +1,6 @@
 // モックの業務データと、そのデータを変える操作。
 // 本番ではこのファイルをサービスの API／DB 呼び出しに置き換える。
+// ミモへは mimo-api.mjs が窓口の形に直して出す（自由記述の欄はそこで外す）。
 
 const TODAY = "2026-12-15";
 const TOMORROW = "2026-12-16";
@@ -35,7 +36,7 @@ function initialState() {
     shifts: [
       {
         id: "s1", date: TOMORROW, name: "早番", start: "09:00", end: "15:00",
-        required: 3, assigned: ["e1", "e4"],
+        required: 3, assigned: ["e1", "e4"], absentEmployeeId: "e6",
         note: "伊藤さんが体調不良で欠勤連絡（12/15 8:10）",
         candidates: [
           { employeeId: "e3", reason: "12/16は勤務希望日。今週の勤務18時間" },
@@ -45,7 +46,7 @@ function initialState() {
       },
       {
         id: "s2", date: TOMORROW, name: "遅番", start: "15:00", end: "21:00",
-        required: 3, assigned: ["e2", "e5", "e8"], note: "", candidates: [], contacted: [],
+        required: 3, assigned: ["e2", "e5", "e8"], absentEmployeeId: null, note: "", candidates: [], contacted: [],
       },
     ],
     dailyReports: {
@@ -116,35 +117,6 @@ export function viewState() {
       reminded: state.dailyReports.reminded.includes(id),
     })),
     employees: state.employees,
-  };
-}
-
-// エージェントに毎回渡す、いまの状況の要約（短く保つ）
-export function agentSnapshot() {
-  const k = kpis();
-  const pending = state.timeCorrections.filter((t) => t.status === "pending");
-  const gaps = state.shifts.filter((s) => s.required > s.assigned.length);
-  const missing = state.dailyReports.expected.filter((id) => !state.dailyReports.submitted.includes(id));
-  return {
-    today: state.today,
-    user: state.user,
-    kpis: k,
-    pendingTimeCorrections: pending.map((t) => ({
-      id: t.id, employee: empName(t.employeeId), date: t.date, kind: t.kind,
-      from: t.from, to: t.to, diffMinutes: t.diffMinutes, reason: t.reason,
-    })),
-    shiftGaps: gaps.map((s) => ({
-      shiftId: s.id, date: s.date, name: s.name, time: `${s.start}-${s.end}`,
-      short: s.required - s.assigned.length, note: s.note,
-      candidates: s.candidates.map((c) => ({ employeeId: c.employeeId, name: empName(c.employeeId), reason: c.reason })),
-      alreadyContacted: s.contacted.map(empName),
-    })),
-    missingDailyReports: missing.map((id) => ({
-      employeeId: id, name: empName(id), reminded: state.dailyReports.reminded.includes(id),
-    })),
-    overtime: state.overtime.map((o) => ({ ...o, name: empName(o.employeeId) })),
-    paidLeave: state.paidLeave.map((p) => ({ ...p, name: empName(p.employeeId) })),
-    recentNotices: state.notices.slice(-5),
   };
 }
 
@@ -273,6 +245,7 @@ export function simulate(kind) {
     const s = state.shifts.find((x) => x.id === "s2");
     if (s.assigned.includes("e5")) {
       s.assigned = s.assigned.filter((id) => id !== "e5");
+      s.absentEmployeeId = "e5";
       s.note = "高橋さんが家庭の事情で欠勤連絡（12/15 当日）";
       s.candidates = [
         { employeeId: "e6", reason: "遅番の経験あり。ただし本日体調不良で欠勤連絡あり" },

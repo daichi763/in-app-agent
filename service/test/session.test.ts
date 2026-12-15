@@ -90,7 +90,7 @@ it("executes an action exactly once", async () => {
   await login(tok);
   const r1 = await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok);
   expect(r1.status).toBe(200);
-  expect(await r1.json()).toEqual({ ok: true, message: "鈴木さんにリマインドを送りました。", kind: "executed", proposalTitle: "日報未提出 1名", optionLabel: "リマインドを送る", remaining: 0 });
+  expect(await r1.json()).toEqual({ ok: true, message: "鈴木さんにリマインドを送りました。", kind: "executed", proposalTitle: "日報未提出 1名", optionLabel: "リマインドを送る", remaining: 0, open: false });
   const r2 = await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok);
   expect(r2.status).toBe(409);
   expect(actionCalls).toHaveLength(1);
@@ -105,10 +105,10 @@ it("keeps the proposal open when the app fails", async () => {
   await login(tok);
   actionReply = () => new Response("boom", { status: 500 });
   const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
-  expect(r).toMatchObject({ ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。", remaining: 1 });
+  expect(r).toMatchObject({ ok: false, message: "処理できませんでした。少し待ってからもう一度お試しください。", remaining: 1, open: true });
   actionReply = () => Response.json({ ok: true, message: "送りました。" });
   const again = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
-  expect(again).toMatchObject({ ok: true, remaining: 0 });
+  expect(again).toMatchObject({ ok: true, remaining: 0, open: false });
 });
 
 it("closes the proposal when the app answers ok:false", async () => {
@@ -116,7 +116,7 @@ it("closes the proposal when the app answers ok:false", async () => {
   await login(tok);
   actionReply = () => Response.json({ ok: false, message: "すでに送信済みです。" });
   const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
-  expect(r).toMatchObject({ ok: false, message: "すでに送信済みです。", kind: "executed", remaining: 0 });
+  expect(r).toMatchObject({ ok: false, message: "すでに送信済みです。", kind: "executed", remaining: 0, open: false });
 });
 
 it("refuses an action that disappeared from the manifest", async () => {
@@ -124,7 +124,7 @@ it("refuses an action that disappeared from the manifest", async () => {
   await login(tok);
   manifest = { ...manifest, version: "next", actions: manifest.actions.filter((a) => a.name !== "send_report_reminders") };
   const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o1" }, tok)).json<any>();
-  expect(r).toMatchObject({ ok: false, message: "この操作は今は使えません。", remaining: 1 });
+  expect(r).toMatchObject({ ok: false, message: "この操作は今は使えません。", remaining: 1, open: true });
   expect(actionCalls).toHaveLength(0);
 });
 
@@ -132,7 +132,7 @@ it("dismiss and open_page never call the app", async () => {
   const tok = await passport();
   await login(tok);
   const nav = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o2" }, tok)).json<any>();
-  expect(nav).toMatchObject({ ok: true, kind: "navigate", page: "reports", remaining: 1 });
+  expect(nav).toMatchObject({ ok: true, kind: "navigate", page: "reports", remaining: 1, open: true });
   await runInDurableObject(env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`)) as any, async (obj: any) => {
     obj.room.store.proposals.get("p1").options.push({ id: "p1o3", label: "見送る", action: "dismiss" });
   });
