@@ -65,6 +65,7 @@ export async function budgetStatus(
   app_id: string,
   tenant_id: string,
   at: number,
+  opts: { claimAlert?: boolean } = {},
 ): Promise<{ used: number; cap: number; allowed: boolean; newAlert: 80 | 100 | null }> {
   const [start, end] = monthRange(at);
   const [sum, budget] = await env.DB.batch([
@@ -76,6 +77,7 @@ export async function budgetStatus(
   const cap = row ? row.budget_yen : Number(env.DEFAULT_BUDGET_YEN) || 500;
 
   let newAlert: 80 | 100 | null = null;
+  if (opts.claimAlert === false) return { used, cap, allowed: used < cap, newAlert };
   const month = monthKey(at);
   for (const level of [80, 100] as const) {
     if (used < (cap * level) / 100) continue;
