@@ -66,20 +66,25 @@ it("rejects a manifest with a bad action name or missing fields", () => {
   expect(() => validateManifest({ ...M, actions: [{ ...M.actions[0], name: "open_page" }] })).toThrow(AppError);
 });
 
-it("caches the manifest for five minutes per app", async () => {
+it("caches the manifest for five minutes per app, tenant and role", async () => {
   let calls = 0;
   const f = (async () => {
     calls++;
     return ok({ ...M, app_id: "cache-app" });
   }) as unknown as typeof fetch;
   const c = new AppClient({ ...APP, app_id: "cache-app" }, "tok", f);
+  const who = { app_id: "cache-app", tenant_id: "t1", role: "manager" };
   vi.useFakeTimers();
-  await cachedManifest(env, c, "cache-app");
-  await cachedManifest(env, c, "cache-app");
+  await cachedManifest(env, c, who);
+  await cachedManifest(env, c, { ...who }); // same values, another object
   expect(calls).toBe(1);
+  // the app may answer differently per tenant (options) or role: no sharing across them
+  await cachedManifest(env, c, { ...who, tenant_id: "t2" });
+  await cachedManifest(env, c, { ...who, role: "staff" });
+  expect(calls).toBe(3);
   vi.advanceTimersByTime(5 * 60_000 + 1);
-  await cachedManifest(env, c, "cache-app");
-  expect(calls).toBe(2);
+  await cachedManifest(env, c, who);
+  expect(calls).toBe(4);
 });
 
 it("answers CORS preflight only for registered origins", async () => {

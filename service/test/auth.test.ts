@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { appSecret, signBody, signPassport, verifyPassport, verifySignedRequest } from "../src/auth";
+import { appSecret, signRequest, signPassport, verifyPassport, verifySignedRequest } from "../src/auth";
 import type { Env } from "../src/contract";
 
 const P = { app_id: "shiftnote", tenant_id: "t1", user_id: "u0", name: "森", role: "manager", exp: 2_000_000_000 };
@@ -27,12 +27,16 @@ it("verifies a signed request and rejects tampering and stale timestamps", async
   const body = '{"a":1}';
   const ts = 1_900_000_000;
   const req = (b: string, t: number, sig: string) =>
-    new Request("https://x", { method: "POST", body: b, headers: { "X-Mimo-Timestamp": String(t), "X-Mimo-Signature": sig } });
-  const sig = await signBody(body, "s3cret", ts);
+    new Request("https://x/v1/events", { method: "POST", body: b, headers: { "X-Mimo-Timestamp": String(t), "X-Mimo-Signature": sig } });
+  const sig = await signRequest("POST", "/v1/events", body, "s3cret", ts);
   expect(await verifySignedRequest(req(body, ts, sig), "s3cret", ts)).toBe(body);
   await expect(verifySignedRequest(req('{"a":2}', ts, sig), "s3cret", ts)).rejects.toThrow();
   await expect(verifySignedRequest(req(body, ts, sig), "s3cret", ts + 301)).rejects.toThrow();
   await expect(verifySignedRequest(new Request("https://x", { method: "POST", body }), "s3cret", ts)).rejects.toThrow();
+  // the same signature does not hold for another path or method
+  const at = (url: string, method: string) => new Request(url, { method, body, headers: { "X-Mimo-Timestamp": String(ts), "X-Mimo-Signature": sig } });
+  await expect(verifySignedRequest(at("https://x/v1/other", "POST"), "s3cret", ts)).rejects.toThrow();
+  await expect(verifySignedRequest(at("https://x/v1/events", "PUT"), "s3cret", ts)).rejects.toThrow();
 });
 it("appSecret reads the named secret", () => {
   expect(appSecret({ APP_SECRET_SHIFTNOTE: "k" } as unknown as Env, "APP_SECRET_SHIFTNOTE")).toBe("k");

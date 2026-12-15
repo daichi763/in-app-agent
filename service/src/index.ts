@@ -3,7 +3,7 @@ import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from 
 import { parseBudgetBody, setBudget } from "./budget";
 import { redact } from "./redact";
 import type { Env, Passport, Trigger } from "./contract";
-import { CALLER_HEADER, RETENTION_MS, type Caller } from "./session";
+import { CALLER_HEADER, RETENTION_MS, hubName, roomName, type Caller } from "./session";
 import { ADMIN_HEADER } from "./hub";
 
 export { MimoSession } from "./session";
@@ -53,10 +53,14 @@ const str = (v: unknown, max = MAX_TEXT) => typeof v === "string" && v.length <=
 
 function validTrigger(t: any): t is Trigger {
   if (!t || !TRIGGER_KINDS.has(t.kind)) return false;
-  if (t.kind === "login") return str(t.page, 100);
+  if (t.kind === "login") {
+    if (typeof t.page !== "string") return false;
+    t.page = t.page.slice(0, 100); // a long document title is cut, not refused
+    return true;
+  }
   if (t.kind === "user_message") return str(t.text) && t.text.trim().length > 0;
   if (t.kind === "external_event") return str(t.text);
-  return str(t.proposalTitle, 100) && str(t.optionLabel, 100) && str(t.result);
+  return str(t.proposalTitle, 100) && str(t.optionLabel, 100) && str(t.result) && (t.ok === undefined || typeof t.ok === "boolean");
 }
 
 /** Opens the caller's event stream on their tenant's hub. */
@@ -67,11 +71,11 @@ async function toHub(req: Request, env: Env): Promise<Response> {
   // Events without user_ids go to admins only (design 6.6); the app's manifest names the admin roles.
   let admin = false;
   try {
-    admin = (await cachedManifest(env, new AppClient(caller.app, caller.token), app_id)).admin_roles.includes(role);
+    admin = (await cachedManifest(env, new AppClient(caller.app, caller.token), caller.passport)).admin_roles.includes(role);
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
   }
-  const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(`${app_id}:${tenant_id}`));
+  const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(hubName(app_id, tenant_id)));
   return stub.fetch("https://hub/v1/stream", {
     headers: { [CALLER_HEADER]: encodeURIComponent(JSON.stringify(caller)), [ADMIN_HEADER]: admin ? "1" : "0" },
   });
@@ -95,7 +99,7 @@ async function toRoom(req: Request, env: Env, path: string, body?: string): Prom
   const caller = await authenticate(req, env);
   if (caller instanceof Response) return caller;
   const { app_id, tenant_id, user_id } = caller.passport;
-  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`${app_id}:${tenant_id}:${user_id}`));
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName(app_id, tenant_id, user_id)));
   return stub.fetch(`https://room${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { [CALLER_HEADER]: encodeURIComponent(JSON.stringify(caller)), "Content-Type": "application/json" },
@@ -132,7 +136,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (!signed) return json({ error: "signature_invalid" }, 401);
     const e = parseEvent(signed.body, signed.app_id);
     if (!e) return json({ error: "bad_request" }, 400);
-    const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(`${signed.app_id}:${e.tenant_id}`));
+    const stub = env.TENANT_HUB.get(env.TENANT_HUB.idFromName(hubName(signed.app_id, e.tenant_id)));
     const r = await stub.fetch("https://hub/deliver", { method: "POST", body: JSON.stringify({ text: redact(e.text), user_ids: e.user_ids }) });
     return json(await r.json(), 202);
   }

@@ -72,18 +72,19 @@ export async function verifyPassport(
   return { app_id, tenant_id, user_id, name, role, exp };
 }
 
-export async function signBody(body: string, secret: string, ts: number): Promise<string> {
-  return hex(await hmac(secret, `${ts}.${body}`));
+/** hex(HMAC(secret, ts + "." + METHOD + "." + path + "." + body)): a signature holds for one request only. */
+export async function signRequest(method: string, path: string, body: string, secret: string, ts: number): Promise<string> {
+  return hex(await hmac(secret, `${ts}.${method.toUpperCase()}.${path}.${body}`));
 }
 
-/** Checks X-Mimo-Timestamp / X-Mimo-Signature and returns the body text. */
+/** Checks X-Mimo-Timestamp / X-Mimo-Signature (over time, method, path and body) and returns the body text. */
 export async function verifySignedRequest(req: Request, secret: string, now = Math.floor(Date.now() / 1000)): Promise<string> {
   const ts = Number(req.headers.get("X-Mimo-Timestamp"));
   const sig = req.headers.get("X-Mimo-Signature") ?? "";
   if (!Number.isFinite(ts) || !/^[0-9a-f]{64}$/.test(sig)) throw new AuthError("signature_invalid");
   if (Math.abs(now - ts) > MAX_SKEW_SECONDS) throw new AuthError("signature_invalid");
   const body = await req.text();
-  const expected = enc.encode(await signBody(body, secret, ts));
+  const expected = enc.encode(await signRequest(req.method, new URL(req.url).pathname, body, secret, ts));
   if (!sameBytes(expected, enc.encode(sig))) throw new AuthError("signature_invalid");
   return body;
 }

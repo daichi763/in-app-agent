@@ -88,3 +88,12 @@ test("help search returns at most 3 articles", async () => {
   assert.match(hits[0].title, /打刻修正/);
   assert.deepEqual(await (await call(`/mimo/help/search?q=${encodeURIComponent("zzzz")}`)).json(), []);
 });
+
+test("events are signed over time, method, path and body (as the service checks)", async () => {
+  const { signedHeaders } = await import("../passport.mjs");
+  const { createHmac } = await import("node:crypto");
+  const body = '{"text":"欠勤連絡"}';
+  const h = signedHeaders("shiftnote", "POST", "/v1/events", body, "k", 100);
+  assert.equal(h["X-Mimo-Timestamp"], "100");
+  assert.equal(h["X-Mimo-Signature"], createHmac("sha256", "k").update(`100.POST./v1/events.${body}`).digest("hex"));
+});

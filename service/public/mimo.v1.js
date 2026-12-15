@@ -62,7 +62,7 @@
     }
   }
 
-  const pageName = () => document.body.dataset.mimoPage || document.title;
+  const pageName = () => (document.body.dataset.mimoPage || document.title).slice(0, 100);
   const signal = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
   // ---------- 状態 ----------
@@ -277,7 +277,7 @@
     batch.done++;
     renderCard();
     signal("mimo:state-changed");
-    turn({ kind: "action_result", proposalTitle: res.proposalTitle, optionLabel: res.optionLabel, result: res.message });
+    turn({ kind: "action_result", proposalTitle: res.proposalTitle, optionLabel: res.optionLabel, result: res.message, ok: res.ok });
   }
 
   // サービスの SSE を読みながら表示する
@@ -362,20 +362,22 @@
     turn({ kind: "external_event", text }, { quietUnlessContent: true });
   }
 
-  // 会社の出来事を受け取る。切れたら 3 秒後につなぎ直す。
+  // 会社の出来事を受け取る。通行証の期限でサービスが閉じたらすぐ、エラーなら 3 秒後につなぎ直す。
   async function listen() {
     for (;;) {
+      let clean = false;
       try {
         const res = await api("/v1/stream");
         if (res.ok && res.body) {
           await readSse(res.body, (e) => {
             if (e.type === "external_event") notifyEvent(e.text);
           });
+          clean = true;
         }
       } catch {
         // つなぎ直す
       }
-      await sleep(3000);
+      await sleep(clean ? 0 : 3000);
     }
   }
 

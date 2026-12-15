@@ -37,11 +37,11 @@ export function verifyPassport(token, secret, now = Math.floor(Date.now() / 1000
   return payload;
 }
 
-/** Headers for an app-to-service request: hex(HMAC(secret, ts + "." + body)). */
-export function signedHeaders(appId, body, secret, ts = Math.floor(Date.now() / 1000)) {
+/** Headers for an app-to-service request: hex(HMAC(secret, ts + "." + METHOD + "." + path + "." + body)). */
+export function signedHeaders(appId, method, path, body, secret, ts = Math.floor(Date.now() / 1000)) {
   return {
     "X-Mimo-App": appId,
     "X-Mimo-Timestamp": String(ts),
-    "X-Mimo-Signature": createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex"),
+    "X-Mimo-Signature": createHmac("sha256", secret).update(`${ts}.${method.toUpperCase()}.${path}.${body}`).digest("hex"),
   };
 }

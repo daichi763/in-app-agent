@@ -67,7 +67,7 @@ npm run e2e
      integrity="sha384-…" crossorigin="anonymous" async></script>
    ```
    画面とは `window` のイベント2つ（`mimo:navigate-request` で画面を移す、`mimo:state-changed` で読み直す）と、`<body data-mimo-page="画面の名前">` でつながります。`data-accent` でアクセントの色を変えられます。
-4. **出来事を送る**（任意）：欠勤連絡などが起きたら、`POST /v1/events` に `{ app_id, tenant_id, text }` を署名付き（`X-Mimo-App`・`X-Mimo-Timestamp`・`X-Mimo-Signature = hex(HMAC(秘密鍵, ts + "." + 本文))`）で送ります。
+4. **出来事を送る**（任意）：欠勤連絡などが起きたら、`POST /v1/events` に `{ app_id, tenant_id, text }` を署名付き（`X-Mimo-App`・`X-Mimo-Timestamp`・`X-Mimo-Signature = hex(HMAC(秘密鍵, ts + "." + メソッド + "." + パス + "." + 本文))`）で送ります。
 5. **サービスに登録する**：D1 の `apps` に `app_id`・`base_url`・`origin`・`secret_name`（`APP_SECRET_` で始まる秘密の名前）を入れ、その秘密を Workers に設定します（開発用は `service/scripts/seed-dev.sql`）。
 
 設計の詳細は `docs/superpowers/specs/2026-12-15-mimo-service-design.md` にあります。

@@ -82,8 +82,9 @@ export async function runRulesTurn(ctx: {
     }
     case "action_result": {
       const remaining = openProposals(store).length;
-      if (remaining === 0) return say(emit, "反映しました。対応事項は以上です。お疲れさまでした。", typing);
-      return say(emit, `反映しました。残り${remaining}件です。`, typing);
+      const head = trigger.ok === false ? "確認しました。" : "反映しました。"; // the result text already says what went wrong
+      if (remaining === 0) return say(emit, `${head}対応事項は以上です。お疲れさまでした。`, typing);
+      return say(emit, `${head}残り${remaining}件です。`, typing);
     }
     case "external_event": {
       const items = await freshItems("all");

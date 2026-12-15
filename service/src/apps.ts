@@ -97,22 +97,28 @@ export function validateManifest(m: unknown): Manifest {
   }
   if (!(m.admin_roles as unknown[]).every(isStr)) bad("admin_roles");
   if (m.budget_upgrade_url !== undefined && !isStr(m.budget_upgrade_url)) bad("budget_upgrade_url");
+  if (m.help_url !== undefined && !isStr(m.help_url)) bad("help_url");
   return m as unknown as Manifest;
 }
 
 const MANIFEST_TTL_MS = 5 * 60_000;
 const manifestCache = new Map<string, { at: number; manifest: Manifest }>();
 
-/** Manifest per app, kept in isolate memory for five minutes. `fresh` reads it again now. */
-export async function cachedManifest(_env: Env, client: AppClient, appId: string, opts: { fresh?: boolean } = {}): Promise<Manifest> {
-  const hit = manifestCache.get(appId);
+/** Whose view of the manifest: the app may answer differently per tenant (options) or role. */
+export type ManifestViewer = { app_id: string; tenant_id: string; role: string };
+const cacheKey = (v: ManifestViewer) => JSON.stringify([v.app_id, v.tenant_id, v.role]);
+
+/** Manifest per app, tenant and role, kept in isolate memory for five minutes. `fresh` reads it again now. */
+export async function cachedManifest(_env: Env, client: AppClient, who: ManifestViewer, opts: { fresh?: boolean } = {}): Promise<Manifest> {
+  const key = cacheKey(who);
+  const hit = manifestCache.get(key);
   if (!opts.fresh && hit && Date.now() - hit.at < MANIFEST_TTL_MS) return hit.manifest;
   const manifest = await client.manifest();
-  manifestCache.set(appId, { at: Date.now(), manifest });
+  manifestCache.set(key, { at: Date.now(), manifest });
   return manifest;
 }
 
-/** Drops the cached manifest, so the next call reads it again. */
+/** Drops the app's cached manifests, so the next call reads them again. */
 export function forgetManifest(appId: string): void {
-  manifestCache.delete(appId);
+  for (const key of manifestCache.keys()) if ((JSON.parse(key) as string[])[0] === appId) manifestCache.delete(key);
 }

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { AppError } from "../src/apps";
-import { modelFor, requestParams, runLiveTurn, type AppPort } from "../src/agent-live";
+import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort } from "../src/agent-live";
 import type { AgentEvent, Passport, Trigger } from "../src/contract";
 import type { ModelClient } from "../src/model";
 import type { ProposalStore } from "../src/proposals";
@@ -183,4 +183,77 @@ it("an API error rolls the history back and is thrown", async () => {
     runLiveTurn({ trigger: { kind: "user_message", text: "?" }, passport: { app_id: "shiftnote", tenant_id: "err", user_id: "u0", name: "森", role: "manager", exp: 2e9 }, manifest: M, app: app(), model: failing, env, session, emit: () => {}, now: () => Date.now(), typingMs: 0 }),
   ).rejects.toThrow("overloaded");
   expect(session.messages).toHaveLength(2);
+});
+
+
+// --- the decision between live and rules (session.ts calls this) ---
+async function guarded(trigger: Trigger, model: ModelClient, opts: { manifest?: () => Promise<any> } = {}) {
+  const passport: Passport = { app_id: "shiftnote", tenant_id: `fb${++n}`, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
+  const session = { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
+  const events: AgentEvent[] = [];
+  let rulesRan = 0;
+  await runLiveWithFallback({
+    trigger, passport, manifest: opts.manifest ?? (async () => M), app: app(), model, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
+    rules: async () => void rulesRan++,
+  });
+  const said = events.filter((e) => e.type === "text").map((e: any) => e.text).join("");
+  const notices = events.filter((e) => e.type === "notice").map((e: any) => e.text);
+  return { events, said, notices, rulesRan };
+}
+
+it("falls back to rules when the AI fails before saying anything", async () => {
+  const r = await guarded({ kind: "login", page: "dashboard" }, { create: async () => { throw Object.assign(new Error("overloaded"), { status: 529 }); } });
+  expect(r.notices).toEqual(["AIに接続できなかったため、簡易モードで応答しています。"]);
+  expect(r.rulesRan).toBe(1);
+});
+
+it("after the AI has spoken, an error ends the turn with a notice instead of a second greeting", async () => {
+  let calls = 0;
+  const model: ModelClient = {
+    async create(_p, onText) {
+      calls++;
+      onText("おはようございます、森さん。");
+      throw new Error("stream dropped");
+    },
+  };
+  const r = await guarded({ kind: "login", page: "dashboard" }, model);
+  expect(calls).toBe(1); // no retry once text was shown: a retry would print it twice
+  expect(r.said).toBe("おはようございます、森さん。");
+  expect(r.notices).toEqual(["AIとの接続が途中で切れました。もう一度お試しください。"]);
+  expect(r.rulesRan).toBe(0);
+});
+
+it("an app that cannot be reached is not reported as an AI failure", async () => {
+  const r = await guarded({ kind: "login", page: "dashboard" }, scripted([]).client, { manifest: async () => { throw new AppError(502, "app unreachable"); } });
+  expect(r.notices).toEqual(["アプリに接続できなかったため、いまは応答できません。少し待ってからもう一度お試しください。"]);
+  expect(r.rulesRan).toBe(0);
+});
+
+it("redacts every trigger text before it reaches the model", async () => {
+  const ev = await turn({ kind: "external_event", text: "高橋さん（090-1234-5678）から欠勤連絡" }, [msg([text("SILENT")], "end_turn", "claude-haiku-5-5")]);
+  const ar = await turn({ kind: "action_result", proposalTitle: "連絡先 03-1234-5678", optionLabel: "送る", result: "a@b.example.com に送りました" }, [msg([text("SILENT")], "end_turn", "claude-haiku-5-5")]);
+  for (const r of [ev, ar]) {
+    const sent = JSON.stringify(r.calls[0].messages);
+    expect(sent).toContain("***");
+    expect(sent).not.toMatch(/090-1234|03-1234|a@b\.example/);
+  }
+});
+
+it("a short (Haiku) call is told how many items need attention (design 8.2)", async () => {
+  const r = await turn({ kind: "external_event", text: "欠勤連絡" }, [msg([text("SILENT")], "end_turn", "claude-haiku-5-5")], {
+    app: app({ attention: async () => ({ items: [], total: 3 }) }),
+  });
+  expect(JSON.stringify(r.calls[0].messages)).toContain("[対応が必要なこと] 3件");
+});
+
+it("the budget fallback points to the app's help center when the manifest names one", async () => {
+  const tenant = `helpurl${++n}`;
+  await env.DB.prepare("INSERT OR REPLACE INTO tenant_budgets (app_id, tenant_id, budget_yen) VALUES ('shiftnote', ?, 0)").bind(tenant).run();
+  const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
+  const events: AgentEvent[] = [];
+  await runLiveTurn({
+    trigger: { kind: "user_message", text: "使い方は？" }, passport, manifest: { ...M, help_url: "https://help.test/shiftnote" }, app: app(), model: scripted([]).client, env,
+    session: { messages: [], notes: [], store: { seq: 0, proposals: new Map() } }, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
+  });
+  expect(events.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toContain("https://help.test/shiftnote");
 });

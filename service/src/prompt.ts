@@ -133,7 +133,7 @@ export function describeTrigger(
     user_message: () => `[きっかけ: user_message] ${ctx.userName}さんからの質問・依頼:\n${(t as { text: string }).text}`,
     action_result: () => {
       const a = t as Extract<Trigger, { kind: "action_result" }>;
-      return `[きっかけ: action_result] 提案「${a.proposalTitle}」で「${a.optionLabel}」が押されました。\n実行結果: ${a.result}`;
+      return `[きっかけ: action_result] 提案「${a.proposalTitle}」で「${a.optionLabel}」が押されました。\n実行結果${a.ok === false ? "（うまくいきませんでした）" : ""}: ${a.result}`;
     },
     external_event: () => `[きっかけ: external_event] ${(t as { text: string }).text}`,
   }[t.kind]();

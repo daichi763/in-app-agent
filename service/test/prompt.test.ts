@@ -42,3 +42,10 @@ it("describes a trigger with notes first and open proposals", () => {
   expect(q.startsWith("[きっかけ: user_message] 森さんからの質問・依頼:\n有給は？")).toBe(true);
   expect(q).toContain("[未処理の提案（0件）]\nなし");
 });
+
+it("tells the model when a pressed action did not go through", () => {
+  const ctx = { userName: "森", open: [], notes: [], now: new Date(Date.UTC(2026, 11, 15, 3)) };
+  const failed = describeTrigger({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "すでに処理済みでした。", ok: false }, ctx);
+  expect(failed).toContain("実行結果（うまくいきませんでした）: すでに処理済みでした。");
+  expect(describeTrigger({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "送りました。" }, ctx)).toContain("実行結果: 送りました。");
+});

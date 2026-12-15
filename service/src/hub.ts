@@ -22,7 +22,8 @@ export class TenantHub extends DurableObject<Env> {
     if (path === "/v1/stream") {
       const raw = req.headers.get(CALLER_HEADER);
       if (!raw) return Response.json({ error: "forbidden" }, { status: 403 });
-      return this.open((JSON.parse(decodeURIComponent(raw)) as Caller).passport.user_id, req.headers.get(ADMIN_HEADER) === "1");
+      const { passport } = JSON.parse(decodeURIComponent(raw)) as Caller;
+      return this.open(passport.user_id, req.headers.get(ADMIN_HEADER) === "1", passport.exp);
     }
     if (path === "/deliver") {
       const { text, user_ids } = (await req.json()) as { text: string; user_ids?: string[] };
@@ -31,9 +32,14 @@ export class TenantHub extends DurableObject<Env> {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
-  private open(userId: string, admin: boolean): Response {
+  private open(userId: string, admin: boolean, exp: number): Response {
     const { readable, writable } = new TransformStream<Uint8Array>();
     const conn: Conn = { writer: writable.getWriter(), admin };
+    // The stream lives no longer than the passport that opened it (a signed-out tab stops hearing events).
+    setTimeout(() => {
+      this.drop(userId, conn);
+      void conn.writer.close().catch(() => {});
+    }, Math.max(0, exp * 1000 - Date.now()));
     const set = this.conns.get(userId) ?? new Set();
     set.add(conn);
     this.conns.set(userId, set);

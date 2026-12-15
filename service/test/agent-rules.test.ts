@@ -108,3 +108,14 @@ it("does not repeat an item the AI already turned into a card (same action and p
   const event = await run({ kind: "external_event", text: "欠勤連絡" }, [gap], store);
   expect(event.cards).toEqual([]);
 });
+
+it("after a result that did not go through, rules do not say 「反映しました」", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [gap, tc], store);
+  store.proposals.get("p1")!.status = "done";
+  const r1 = await run({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "すでに処理済みでした。", ok: false }, [], store);
+  expect(r1.text).toBe("確認しました。残り1件です。");
+  store.proposals.get("p2")!.status = "done";
+  const r0 = await run({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "すでに処理済みでした。", ok: false }, [], store);
+  expect(r0.text).toBe("確認しました。対応事項は以上です。お疲れさまでした。");
+});

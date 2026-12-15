@@ -1,7 +1,7 @@
 // One trigger handled by the model: tools to look things up, propose_actions for
 // cards, a short reply (or SILENT). Changes from the prototype's liveLoop:
 // model per trigger, short calls on Haiku, budget checks, redaction.
-import type { AppClient } from "./apps";
+import { AppError, type AppClient } from "./apps";
 import { budgetStatus, recordUsage } from "./budget";
 import type { Emit, Env, Manifest, Passport, Trigger } from "./contract";
 import { runRulesTurn } from "./agent-rules";
@@ -109,7 +109,7 @@ export async function runLiveTurn(ctx: {
 
   let allowed = await budgetAllows();
   if (!allowed) {
-    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs });
+    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url });
   }
   emit({ type: "mode", mode: "live" });
 
@@ -120,8 +120,10 @@ export async function runLiveTurn(ctx: {
     if (trigger.kind === "login") session.notes = [];
   }
 
-  const safeTrigger: Trigger = trigger.kind === "user_message" ? { ...trigger, text: redact(trigger.text) } : trigger;
-  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: openProposals(session.store), notes: session.notes, now: new Date(ctx.now()) });
+  const safeTrigger = redactTrigger(trigger);
+  // A short call sees no history, only how many items need attention (design 8.2).
+  const attentionTotal = short ? await app.attention().then((a) => a.total, () => undefined) : undefined;
+  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: openProposals(session.store), attentionTotal, notes: session.notes, now: new Date(ctx.now()) });
   // Short calls run on their own little history; long ones append to the session's.
   const history: unknown[] = short ? [] : session.messages;
   const start = history.length;
@@ -138,7 +140,7 @@ export async function runLiveTurn(ctx: {
     for (let call = 0; call < MAX_CALLS; call++) {
       if (!allowed) {
         if (!emitted) {
-          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs });
+          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url });
         }
         emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
         return;
@@ -149,7 +151,8 @@ export async function runLiveTurn(ctx: {
         message = await ctx.model.create(requestParams(model, system, tools, history), (d) => gate.push(d));
         retries = 0;
       } catch (err) {
-        if (isApiError(err) || retries++ >= MAX_RETRIES) throw err;
+        // Once text is on screen a retry would print it again: give up instead.
+        if (isApiError(err) || gate.spoken || retries++ >= MAX_RETRIES) throw err;
         call--; // a dropped stream: try the same call again
         continue;
       }
@@ -184,7 +187,7 @@ export async function runLiveTurn(ctx: {
     if (short && (spoken || shownTitles.length)) {
       const said = spoken ? `「${spoken.trim()}」と伝えた` : "";
       const cards = shownTitles.length ? `提案: ${shownTitles.join("、")}` : "";
-      session.notes.push(`${describeShort(trigger)}: ${[said, cards].filter(Boolean).join("。")}`);
+      session.notes.push(`${describeShort(safeTrigger)}: ${[said, cards].filter(Boolean).join("。")}`);
     }
   }
 
@@ -218,4 +221,46 @@ function describeShort(t: Trigger): string {
   if (t.kind === "external_event") return `出来事「${t.text}」`;
   if (t.kind === "action_result") return `「${t.proposalTitle}」で「${t.optionLabel}」の結果`;
   return t.kind;
+}
+
+/** Text that comes from the browser or the app is masked before the model or the room sees it. */
+function redactTrigger(t: Trigger): Trigger {
+  if (t.kind === "user_message" || t.kind === "external_event") return { ...t, text: redact(t.text) };
+  if (t.kind === "action_result") return { ...t, proposalTitle: redact(t.proposalTitle), optionLabel: redact(t.optionLabel), result: redact(t.result) };
+  return t;
+}
+
+/**
+ * The live turn with its fallbacks: an app that cannot be reached is said so; an AI
+ * failure before anything was shown hands over to the rules; after something was
+ * shown it only ends the turn (no second greeting, no second set of cards).
+ */
+export async function runLiveWithFallback(
+  ctx: Omit<Parameters<typeof runLiveTurn>[0], "manifest"> & { manifest: () => Promise<Manifest>; rules: () => Promise<void> },
+): Promise<void> {
+  let manifest: Manifest;
+  try {
+    manifest = await ctx.manifest();
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    console.error("[live] manifest", e.status, e.message);
+    ctx.emit({ type: "notice", text: "アプリに接続できなかったため、いまは応答できません。少し待ってからもう一度お試しください。" });
+    return;
+  }
+  let shown = false;
+  const emit: Emit = (e) => {
+    if (e.type === "text" || e.type === "proposals") shown = true;
+    ctx.emit(e);
+  };
+  try {
+    await runLiveTurn({ ...ctx, manifest, emit });
+  } catch (e) {
+    console.error("[live]", e);
+    if (shown) {
+      ctx.emit({ type: "notice", text: "AIとの接続が途中で切れました。もう一度お試しください。" });
+      return;
+    }
+    ctx.emit({ type: "notice", text: "AIに接続できなかったため、簡易モードで応答しています。" });
+    await ctx.rules();
+  }
 }

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { signPassport } from "../src/auth";
 import type { AgentEvent, AttentionItem, Manifest } from "../src/contract";
 import worker from "../src/index";
+import { roomName } from "../src/session";
 import { M } from "./fixtures";
 
 const SECRET = "test-shiftnote-secret";
@@ -164,7 +165,7 @@ it("dismiss and open_page never call the app", async () => {
   await login(tok);
   const nav = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o2" }, tok)).json<any>();
   expect(nav).toMatchObject({ ok: true, kind: "navigate", page: "reports", remaining: 1, open: true });
-  await runInDurableObject(env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`)) as any, async (obj: any) => {
+  await runInDurableObject(env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0"))) as any, async (obj: any) => {
     obj.room.store.proposals.get("p1").options.push({ id: "p1o3", label: "見送る", action: "dismiss" });
   });
   const dis = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o3" }, tok)).json<any>();
@@ -210,7 +211,7 @@ it("state reports open proposals and the month's budget", async () => {
 it("alarm wipes the room and cron purges old logs", async () => {
   const tok = await passport();
   await login(tok);
-  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`));
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
   await runInDurableObject(stub as any, async (obj: any, ctx: DurableObjectState) => {
     expect(await ctx.storage.getAlarm()).toBeGreaterThan(Date.now() + 29 * 86_400_000);
     await ctx.storage.put("state", { ...(await ctx.storage.get<any>("state")), lastActive: Date.now() - 31 * 86_400_000 });
@@ -227,7 +228,7 @@ it("alarm wipes the room and cron purges old logs", async () => {
 
 it("prunes the room on save: nothing older than 30 days, closed cards and notes bounded", async () => {
   const tok = await passport();
-  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`));
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
   const day = 86_400_000;
   await runInDurableObject(stub as any, async (obj: any) => {
     const card = (id: string, status: string, createdAt: number) => ({ id, title: "t", summary: "s", priority: "low", status, createdAt, options: [] });
@@ -252,10 +253,27 @@ it("prunes the room on save: nothing older than 30 days, closed cards and notes 
 
 it("ends the turn stream even when saving fails", async () => {
   const tok = await passport();
-  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(`shiftnote:${tenant}:u0`));
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
   await runInDurableObject(stub as any, async (_obj: any, ctx: DurableObjectState) => {
     vi.spyOn(ctx.storage, "put").mockRejectedValue(new Error("storage full"));
   });
   const got = await events(await post("/v1/turn", { trigger: { kind: "user_message", text: "こんにちは" } }, tok));
   expect(got.at(-1)).toEqual({ type: "done" });
+});
+
+it("rooms cannot collide through ':' in tenant or user ids", async () => {
+  const one = await passport("c", `${tenant}:b`);
+  const two = await passport("b:c", tenant);
+  await login(one);
+  expect((await state(one)).openProposals.length).toBeGreaterThan(0);
+  expect((await state(two)).openProposals).toEqual([]);
+});
+
+it("a long page name (a document title) is cut, not refused", async () => {
+  const tok = await passport();
+  const r = await post("/v1/turn", { trigger: { kind: "login", page: "管理画面".repeat(80) } }, tok);
+  expect(r.status).toBe(200);
+  expect((await events(r)).at(-1)).toEqual({ type: "done" });
+  const bad = await post("/v1/turn", { trigger: { kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "r", ok: "yes" } }, tok);
+  expect(bad.status).toBe(400);
 });

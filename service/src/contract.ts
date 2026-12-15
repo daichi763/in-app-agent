@@ -22,6 +22,8 @@ export type Manifest = {
   /** Roles that see budget alerts and the upgrade link. */
   admin_roles: string[];
   budget_upgrade_url?: string;
+  /** The app's help center, shown when Mimo cannot answer a question itself. */
+  help_url?: string;
 };
 
 export type SuggestedAction = { action: string; label: string; params?: Record<string, unknown> };
@@ -42,7 +44,7 @@ export type HelpArticle = { title: string; body: string; url?: string };
 export type Trigger =
   | { kind: "login"; page: string }
   | { kind: "user_message"; text: string }
-  | { kind: "action_result"; proposalTitle: string; optionLabel: string; result: string }
+  | { kind: "action_result"; proposalTitle: string; optionLabel: string; result: string; /** false: it did not go through */ ok?: boolean }
   | { kind: "external_event"; text: string };
 
 export type ProposalOption = { id: string; label: string; action: string; params?: Record<string, unknown>; page?: string };

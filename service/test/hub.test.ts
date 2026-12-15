@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeAll, expect, it, vi } from "vitest";
-import { signBody, signPassport } from "../src/auth";
+import { signPassport, signRequest } from "../src/auth";
 import { M } from "./fixtures";
 
 const SECRET = "test-shiftnote-secret";
@@ -15,12 +15,12 @@ beforeAll(async () => {
   await env.DB.prepare("INSERT OR REPLACE INTO apps VALUES ('shiftnote', 'http://app.test', 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").run();
 });
 
-const passport = (tenant: string, user: string, role = "manager") =>
-  signPassport({ app_id: "shiftnote", tenant_id: tenant, user_id: user, name: "森", role, exp: Math.floor(Date.now() / 1000) + 600 }, SECRET);
+const passport = (tenant: string, user: string, role = "manager", ttl = 600) =>
+  signPassport({ app_id: "shiftnote", tenant_id: tenant, user_id: user, name: "森", role, exp: Math.floor(Date.now() / 1000) + ttl }, SECRET);
 
 /** Opens /v1/stream and collects the data lines it receives. */
-async function listen(tenant: string, user: string, role = "manager") {
-  const res = await SELF.fetch("https://mimo.test/v1/stream", { headers: { Authorization: `Bearer ${await passport(tenant, user, role)}` } });
+async function listen(tenant: string, user: string, role = "manager", ttl = 600) {
+  const res = await SELF.fetch("https://mimo.test/v1/stream", { headers: { Authorization: `Bearer ${await passport(tenant, user, role, ttl)}` } });
   expect(res.status).toBe(200);
   expect(res.headers.get("Content-Type")).toContain("text/event-stream");
   const reader = res.body!.getReader();
@@ -41,7 +41,9 @@ async function listen(tenant: string, user: string, role = "manager") {
       }
     }
   })().catch(() => {}); // cancelled by close()
-  return { got, close: () => reader.cancel().catch(() => {}), pump };
+  let ended = false;
+  void pump.then(() => (ended = true));
+  return { got, close: () => reader.cancel().catch(() => {}), pump, ended: () => ended };
 }
 
 async function send(body: unknown, opts: { secret?: string; sign?: boolean } = {}) {
@@ -50,7 +52,7 @@ async function send(body: unknown, opts: { secret?: string; sign?: boolean } = {
   const headers: Record<string, string> = { "X-Mimo-App": "shiftnote", "Content-Type": "application/json" };
   if (opts.sign !== false) {
     headers["X-Mimo-Timestamp"] = String(ts);
-    headers["X-Mimo-Signature"] = await signBody(text, opts.secret ?? SECRET, ts);
+    headers["X-Mimo-Signature"] = await signRequest("POST", "/v1/events", text, opts.secret ?? SECRET, ts);
   }
   return SELF.fetch("https://mimo.test/v1/events", { method: "POST", body: text, headers });
 }
@@ -102,4 +104,13 @@ it("delivers to the named users only, or to the tenant's admins (design 6.6)", a
   expect(await r3.json()).toEqual({ delivered: 1 });
   await b.close();
   await other.close();
+});
+
+it("ends a stream when its passport expires (the widget reconnects with a new one)", async () => {
+  const s = await listen("h3", "u0", "manager", 2);
+  await settle();
+  expect(s.ended()).toBe(false);
+  await new Promise((r) => setTimeout(r, 2600));
+  expect(s.ended()).toBe(true);
+  expect(await (await send(event("h3"))).json()).toEqual({ delivered: 0 });
 });

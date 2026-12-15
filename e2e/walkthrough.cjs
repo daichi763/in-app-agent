@@ -182,8 +182,9 @@ async function main() {
       await page.locator(".agent-input input").fill("打刻修正はどこで承認しますか？");
       await page.locator(".agent-input button").click();
       await waitLog("自由な質問にはお答えできません");
-      await sleep(7000);
+      // 待つ間に、通行証の期限で閉じた出来事の受信がつなぎ直して 401 を受けることもある（どちらでも取り直しの道を通る）
       const before = unauthorized.length;
+      await sleep(7000);
       await press("候補者に連絡する");
       await waitLog("伊藤 さくらさん・小林 誠さんに遅番");
       expect(unauthorized.length > before, "期限切れの 401 を通っていない");

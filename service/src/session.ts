@@ -2,7 +2,7 @@
 // queue of triggers. The Worker checks the passport and passes it in; the room
 // never takes identity from the request body.
 import { DurableObject } from "cloudflare:workers";
-import { runLiveTurn } from "./agent-live";
+import { runLiveWithFallback } from "./agent-live";
 import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
@@ -22,6 +22,10 @@ const KEEP_NOTES = 20;
 /** What the Worker hands to the room after checking the passport. */
 export type Caller = { passport: Passport; token: string; app: AppRecord };
 export const CALLER_HEADER = "X-Mimo-Caller";
+
+/** Durable Object names: a JSON array, so ids that contain ":" cannot collide. */
+export const roomName = (appId: string, tenantId: string, userId: string) => JSON.stringify(["room", appId, tenantId, userId]);
+export const hubName = (appId: string, tenantId: string) => JSON.stringify(["hub", appId, tenantId]);
 
 const emptyRoom = (): Room => ({ messages: [], notes: [], store: { seq: 0, proposals: new Map() }, lastActive: 0 });
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -113,17 +117,10 @@ export class MimoSession extends DurableObject<Env> {
       runRulesTurn({ trigger, userName: passport.name, attention: () => client.attention(), store: this.room.store, emit, reason, typingMs });
     const mode = this.env.AGENT_MODE ?? (this.env.ANTHROPIC_API_KEY ? "live" : "rules");
     if (mode !== "live" || !this.env.ANTHROPIC_API_KEY) return rules("no_ai");
-    try {
-      const manifest = await cachedManifest(this.env, client, app.app_id);
-      await runLiveTurn({
-        trigger, passport, manifest, app: client, model: anthropicModelClient(this.env.ANTHROPIC_API_KEY),
-        env: this.env, session: this.room, emit, now: () => Date.now(), typingMs,
-      });
-    } catch (e) {
-      console.error("[live]", e);
-      emit({ type: "notice", text: "AIに接続できなかったため、簡易モードで応答しています。" });
-      await rules("error");
-    }
+    await runLiveWithFallback({
+      trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, model: anthropicModelClient(this.env.ANTHROPIC_API_KEY),
+      env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, rules: () => rules("error"),
+    });
   }
 
   private async choose(caller: Caller, body: { proposalId?: unknown; optionId?: unknown }): Promise<Response> {
@@ -153,7 +150,7 @@ export class MimoSession extends DurableObject<Env> {
         const client = new AppClient(caller.app, caller.token);
         try {
           // Read the manifest now: an action removed since the card was made must not run.
-          const manifest = await cachedManifest(this.env, client, caller.app.app_id, { fresh: true });
+          const manifest = await cachedManifest(this.env, client, caller.passport, { fresh: true });
           // Gone, or its params no longer fit: it can never succeed, so the card is closed.
           if (!paramsFit(manifest, o.action, o.params)) {
             result = { ok: false, message: "この操作は今は使えません。" };

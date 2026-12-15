@@ -47,7 +47,7 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
     try {
       const r = await fetch(`${serviceUrl}/v1/events`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...signedHeaders(APP_ID, body, secret) },
+        headers: { "Content-Type": "application/json", ...signedHeaders(APP_ID, "POST", "/v1/events", body, secret) },
         body,
       });
       if (!r.ok) console.error("[mimo] event rejected:", r.status);
