@@ -438,7 +438,7 @@ ok('署名が合う', ev.headers['x-mimo-signature'] === hmacHex('test-mimo-secr
 const html = await (await fetch(`${BASE}/admin`, { headers: { Cookie: adminCookie } })).text()
 ok('管理画面に画面部品', html.includes('http://127.0.0.1:18931/mimo.v1.js') && html.includes('data-token-url="/api/admin/mimo/token"') && html.includes('mimo-glue.js'))
 const cspHeader = (await fetch(`${BASE}/admin`, { headers: { Cookie: adminCookie } })).headers.get('content-security-policy')
-ok('CSP にサービスの送り元', /script-src [^;]*http:\/\/127\.0\.0\.1:18931/.test(cspHeader) && /connect-src [^;]*http:\/\/127\.0\.0\.1:18931/.test(cspHeader) && /style-src [^;]*http:\/\/127\.0\.0\.1:18931/.test(cspHeader))
+ok('CSP にサービスの送り元', ['script-src', 'style-src', 'connect-src', 'img-src', 'media-src'].every(d => new RegExp(`${d} [^;]*http://127\\.0\\.0\\.1:18931`).test(cspHeader)))
 ok('オプションを外すと画面部品を出さない', !(await offHtml()).includes('mimo.v1.js'))
 ok('本部の閲覧中は出さない', !(await hqViewHtml()).includes('mimo.v1.js'))
 ```
@@ -453,7 +453,7 @@ Expected: `FAIL  出来事が届く`
 - 出来事の文:
   - 相談: 遅刻・欠勤（`absence`）は `` `${スタッフ名}さんから遅刻・欠勤の連絡が届きました。` ``。それ以外は `` `${スタッフ名}さんから相談が届きました。` ``。
   - 打刻修正の申請: `` `${スタッフ名}さんから打刻修正の申請が届きました。` ``。
-- `csp()` はサービスの送り元（`new URL(env.MIMO_SERVICE_URL).origin`）を `script-src`・`style-src`・`connect-src` に足す。送り元ごとに作った値を覚えておく。
+- `csp()` はサービスの送り元（`new URL(env.MIMO_SERVICE_URL).origin`）を `script-src`・`style-src`・`connect-src`・`img-src`・`media-src` に足す（キャラクターの動画・絵はサービスの `/mimo-char/` から読む。Safari では動く WebP を fetch して `blob:` で出すので、`img-src` の `blob:` は今のまま残す）。送り元ごとに作った値を覚えておく。
 - 管理画面の HTML では、会社がオプション `mimo` を使っていて、本部の閲覧でなく、`MIMO_SERVICE_URL` があるときだけ、`admin.js` の後に次を足す:
   - `<script src="${st('mimo-glue.js')}"></script>`
   - `<script src="${origin}/mimo.v1.js" data-app="mobital" data-token-url="/api/admin/mimo/token" data-service="${origin}" async></script>`

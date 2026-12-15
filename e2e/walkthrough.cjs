@@ -98,6 +98,17 @@ async function main() {
     await page.locator(".agent-options button", { hasText: label }).click();
   };
 
+  // キャラクターの動きの名前（data-anim）を、再読み込みをまたいで記録する
+  await page.addInitScript(() => {
+    const seen = () => JSON.parse(sessionStorage.getItem("e2e:anims") || "[]");
+    new MutationObserver((ms) => {
+      for (const m of ms) {
+        const a = m.target.dataset?.anim;
+        if (m.attributeName === "data-anim" && a) sessionStorage.setItem("e2e:anims", JSON.stringify([...seen(), a]));
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-anim"] });
+  });
+
   try {
     await page.goto(APP);
 
@@ -171,6 +182,19 @@ async function main() {
       expect((await title()) === "12/16 遅番に欠員 1名", `戻ったカード: ${await title()}`);
     });
 
+    await check("11. 別のタブで開いても、あいさつの後に残りのカードが出る", async () => {
+      const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const tab = await ctx2.newPage();
+      try {
+        await tab.goto(APP);
+        await tab.waitForFunction(() => document.querySelector(".agent-log")?.textContent.includes("対応が必要なことが"), null, { timeout: 15000 });
+        await tab.locator(".agent-card-title").waitFor({ timeout: 5000 });
+        expect((await tab.locator(".agent-card-title").innerText()) === "12/16 遅番に欠員 1名", "先頭のカードが違う");
+      } finally {
+        await ctx2.close();
+      }
+    });
+
     await check("7. 通行証が切れてから押しても、結果の文が出る", async () => {
       // ブラウザの時計がずれていて期限を信じた、という場合を作る（サービスの 401 から取り直す道を通す）
       await page.route("**/mimo/token", async (route) => {
@@ -212,6 +236,21 @@ async function main() {
       const t0 = Date.now();
       await page.waitForFunction(() => !document.querySelector(".agent-panel.open"), null, { timeout: 2500 });
       console.log(`      （${Date.now() - t0}ms で隅へ）`);
+    });
+
+    await check("10. キャラクターが場面ごとに動き、隅では待機の動画が流れている", async () => {
+      const seen = await page.evaluate(() => JSON.parse(sessionStorage.getItem("e2e:anims") || "[]"));
+      // 「talk」は入れない: このテストは1文字 4ms で書くので、あいさつ・成功の動きの最中に話し終わる
+      for (const a of ["greet", "think", "point", "walk", "success", "later", "notify", "all_done", "idle"]) {
+        expect(seen.includes(a), `「${a}」の動きが出ていない: ${seen.join(",")}`);
+      }
+      await page.waitForFunction(() => document.querySelector(".agent-char")?.dataset.anim === "idle", null, { timeout: 5000 });
+      await sleep(300);
+      const v = await page.evaluate(() => {
+        const el = document.querySelector(".agent-char video.on");
+        return el && { src: el.currentSrc, paused: el.paused, ready: el.readyState, shown: getComputedStyle(el).opacity };
+      });
+      expect(v && v.src.endsWith("/mimo-char/b2/idle.webm") && !v.paused && v.ready >= 2 && v.shown === "1", `待機の動画: ${JSON.stringify(v)}`);
     });
 
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);

@@ -15,6 +15,8 @@
   const SIZE = 56;
   const MARGIN = 28;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // キャラクターの素材（scripts/build-mascot.sh が作る）。版が変わったら b2 の名前ごと変える（1年キャッシュするため）
+  const CHAR = `${(cfg.service || new URL(script.src).origin).replace(/\/$/, "")}/mimo-char/b2`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const css = document.createElement("link");
@@ -76,6 +78,128 @@
   let closeTimer = null;
   let leaving = false; // 「後で」を押してから隅に戻るまでの間
   let currentMsg = null;
+  let pointedAt = null; // 最後に指したカード
+
+  // ---------- キャラクターの動き ----------
+  // 続ける動き（待機・考え中・話し中・移動中・居眠り）と、1回だけの動き（あいさつ・知らせ・カードを指す・成功・後で・全部終わり）。
+  // 続ける動きは .thinking・.talking・.moving のクラスと居眠りから決まる。1回だけの動きは終わるまで続け、終わったら続ける動きに戻る。
+  // Chrome・Edge・Firefox は透過の WebM、Safari（WebM の透過を出せない）は動く WebP。動きを減らす設定では止まった絵だけにする。
+  const mascot = (() => {
+    const el = ui.char;
+    const LOOPS = ["idle", "think", "talk", "walk", "sleep"];
+    const ONCE = { greet: 1500, notify: 1500, point: 1000, success: 1200, later: 1500, all_done: 2000 };
+    const SLEEP_AFTER = 90 * 1000;
+    const ua = navigator.userAgent;
+    const useWebp = /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+    const videos = {};
+    const blobs = {};
+    let shown = null;
+    let oneShot = null;
+    let onceTimer = null;
+    let lastActive = Date.now();
+    let sleeping = false;
+
+    function video(name) {
+      if (videos[name]) return videos[name];
+      const v = document.createElement("video");
+      Object.assign(v, { muted: true, playsInline: true, preload: "auto", loop: LOOPS.includes(name), src: `${CHAR}/${name}.webm` });
+      v.setAttribute("muted", "");
+      ui.anim.append(v);
+      return (videos[name] = v);
+    }
+    function reveal(next) {
+      // 次の絵が出てから前の絵を隠す（切り替えでちらつかないように）
+      if (shown && shown !== next) {
+        shown.classList.remove("on");
+        if (shown.pause) shown.pause();
+      }
+      next.classList.add("on");
+      shown = next;
+      el.classList.add("anim-ready");
+    }
+    function playVideo(name) {
+      const v = video(name);
+      v.currentTime = 0;
+      v.play()?.catch(() => {});
+      if (v.readyState >= 2) reveal(v);
+      else v.addEventListener("loadeddata", () => el.dataset.anim === name && reveal(v), { once: true });
+    }
+    let img = null;
+    let imgUrl = null;
+    async function playWebp(name) {
+      img ??= ui.anim.appendChild(Object.assign(document.createElement("img"), { alt: "" }));
+      blobs[name] ??= fetch(`${CHAR}/${name}.webp`).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+      const b = await blobs[name];
+      if (!b || el.dataset.anim !== name) return;
+      // 新しい URL にすると、1回だけの動きも最初から流れる
+      const old = imgUrl;
+      imgUrl = URL.createObjectURL(b);
+      img.onload = () => {
+        reveal(img);
+        if (old) URL.revokeObjectURL(old);
+      };
+      img.src = imgUrl;
+    }
+    function show(name) {
+      el.dataset.anim = name;
+      if (reduceMotion) return;
+      if (useWebp) playWebp(name);
+      else playVideo(name);
+    }
+    function baseName() {
+      if (el.classList.contains("moving")) return "walk";
+      if (el.classList.contains("talking")) return "talk";
+      if (el.classList.contains("thinking")) return "think";
+      return sleeping ? "sleep" : "idle";
+    }
+    function refresh() {
+      if (oneShot) return;
+      const next = baseName();
+      if (el.dataset.anim !== next) show(next);
+    }
+    let pending = null;
+    /** wait: ほかの1回だけの動きの最中なら、それが終わってから流す（カードを指すのは、あいさつ・成功の後） */
+    function once(name, { wait = false } = {}) {
+      wake();
+      if (wait && oneShot) {
+        pending = name;
+        return;
+      }
+      clearTimeout(onceTimer);
+      oneShot = name;
+      pending = null;
+      show(name);
+      onceTimer = setTimeout(() => {
+        oneShot = null;
+        const next = pending;
+        pending = null;
+        if (next) once(next);
+        else refresh();
+      }, ONCE[name]);
+    }
+    function wake() {
+      lastActive = Date.now();
+      if (sleeping) {
+        sleeping = false;
+        refresh();
+      }
+    }
+    // 隅で何もしないまましばらくたったら居眠りする
+    setInterval(() => {
+      if (!sleeping && mode === "home" && !busy && Date.now() - lastActive > SLEEP_AFTER) {
+        sleeping = true;
+        refresh();
+      }
+    }, 5000);
+    new MutationObserver(() => {
+      if (el.classList.contains("moving") || el.classList.contains("thinking")) lastActive = Date.now();
+      refresh();
+    }).observe(el, { attributes: true, attributeFilter: ["class"] });
+    el.addEventListener("pointerenter", wake);
+    if (!reduceMotion && !useWebp) for (const n of [...LOOPS, ...Object.keys(ONCE)]) video(n); // 切り替えで待たないよう先に読む
+    show("idle");
+    return { once, wake };
+  })();
 
   // ---------- 位置と移動 ----------
   const homePos = () => ({ x: innerWidth - SIZE - MARGIN, y: innerHeight - SIZE - MARGIN });
@@ -210,6 +334,10 @@
       return d;
     });
     card.append(title, summary, ...details, opts);
+    if (mode === "active" && pointedAt !== p.id) {
+      pointedAt = p.id;
+      mascot.once("point", { wait: true });
+    }
     ui.cardSlot.append(card);
   }
 
@@ -273,6 +401,7 @@
       enable();
       return;
     }
+    if (res.ok) mascot.once("success");
     queue = queue.filter((q) => q.id !== p.id);
     batch.done++;
     renderCard();
@@ -326,7 +455,11 @@
           hideTyping();
           ui.char.classList.remove("thinking");
           ui.char.classList.add("talking");
-          if (!currentMsg) currentMsg = addMsg("");
+          if (!currentMsg) {
+            if (trigger.kind === "login") mascot.once("greet");
+            else if (mode === "home") mascot.once("notify");
+            currentMsg = addMsg("");
+          }
           currentMsg.textContent += e.text;
           peekText += e.text;
           if (mode === "home") showPeek(peekText);
@@ -337,6 +470,7 @@
           await ensureOpen();
           if (!queue.length) batch = { total: 0, done: 0 };
           batch.total += enqueue(e.proposals, wasShowing);
+          if (mode === "home") mascot.once("notify");
           currentMsg = null;
           renderCard();
         }
@@ -351,6 +485,9 @@
       ui.send.disabled = false;
       ui.char.classList.remove("thinking", "talking");
       updateBadge();
+      // 別のタブで開いたときなど、前から出ていたカードはサービスが送り直さないので、ここで先頭を出す
+      if (mode === "active" && queue.length && !ui.cardSlot.firstChild) renderCard();
+      if (trigger.kind === "action_result" && !queue.length) mascot.once("all_done");
       // 片付いたら隅へ戻る
       if (mode === "active" && !queue.length && trigger.kind !== "user_message") scheduleClose(trigger.kind === "action_result" ? 3500 : 6000);
       if (mode === "home" && peekText) setTimeout(hidePeek, 7000);
@@ -387,6 +524,7 @@
     leaving = true;
     clearTimeout(closeTimer);
     snoozedUntil = Date.now() + 2 * 60 * 1000;
+    mascot.once("later");
     const n = queue.length;
     addMsg(n ? `では後ほど。残り${n}件は、右下の私を押せばいつでも再開できます。` : "では後ほど。必要なときは右下の私を押してください。");
     closeTimer = setTimeout(goHome, 1300); // この間にキャラクターを押せば取り消される
@@ -399,6 +537,7 @@
   });
   const resume = async () => {
     snoozedUntil = 0;
+    mascot.wake();
     if (mode === "active") return void activate(); // 「後で」で戻る途中なら取り消す
     await activate();
     if (!queue.length) addMsg("何かお手伝いしましょうか？ 使い方やデータのことなど、何でも聞いてください。");
@@ -462,8 +601,8 @@
       </div>
       <div class="agent-peek" role="status"></div>
       <button class="agent-char" type="button" aria-label="アシスタントを開く">
-        <span class="agent-blob"></span>
-        <span class="agent-eyes"><span class="agent-eye"></span><span class="agent-eye"></span></span>
+        <img class="agent-still" alt="" src="${CHAR}/still.png" />
+        <span class="agent-anim" aria-hidden="true"></span>
         <span class="agent-badge"></span>
       </button>`;
     document.body.append(layer);
@@ -472,7 +611,7 @@
       layer, panel: $(".agent-panel"), log: $(".agent-log"), cardSlot: $(".agent-card-slot"),
       progress: $(".agent-progress"), mode: $(".agent-mode"), later: $(".agent-later"),
       form: $(".agent-input"), input: $(".agent-input input"), send: $(".agent-input button"),
-      peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"),
+      peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"), anim: $(".agent-anim"),
     };
   }
 })();
