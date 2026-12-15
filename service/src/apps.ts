@@ -103,10 +103,10 @@ export function validateManifest(m: unknown): Manifest {
 const MANIFEST_TTL_MS = 5 * 60_000;
 const manifestCache = new Map<string, { at: number; manifest: Manifest }>();
 
-/** Manifest per app, kept in isolate memory for five minutes. */
-export async function cachedManifest(_env: Env, client: AppClient, appId: string): Promise<Manifest> {
+/** Manifest per app, kept in isolate memory for five minutes. `fresh` reads it again now. */
+export async function cachedManifest(_env: Env, client: AppClient, appId: string, opts: { fresh?: boolean } = {}): Promise<Manifest> {
   const hit = manifestCache.get(appId);
-  if (hit && Date.now() - hit.at < MANIFEST_TTL_MS) return hit.manifest;
+  if (!opts.fresh && hit && Date.now() - hit.at < MANIFEST_TTL_MS) return hit.manifest;
   const manifest = await client.manifest();
   manifestCache.set(appId, { at: Date.now(), manifest });
   return manifest;

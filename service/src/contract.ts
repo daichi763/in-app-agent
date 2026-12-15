@@ -87,5 +87,7 @@ export interface Env {
   MODEL_ROUTES: string;
   FX_JPY_PER_USD: string;
   DEFAULT_BUDGET_YEN: string;
+  /** Delay per character for replies without the AI (tests use 0). */
+  TYPING_MS?: string;
   [secret: `APP_SECRET_${string}`]: string | undefined;
 }
