@@ -98,6 +98,7 @@ export function validateManifest(m: unknown): Manifest {
   if (!(m.admin_roles as unknown[]).every(isStr)) bad("admin_roles");
   if (m.budget_upgrade_url !== undefined && !isStr(m.budget_upgrade_url)) bad("budget_upgrade_url");
   if (m.help_url !== undefined && !isStr(m.help_url)) bad("help_url");
+  if (m.restricted_topics !== undefined && !(Array.isArray(m.restricted_topics) && m.restricted_topics.every(isStr))) bad("restricted_topics");
   return m as unknown as Manifest;
 }
 

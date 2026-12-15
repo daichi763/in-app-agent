@@ -29,8 +29,9 @@ export function verifyPassport(token, secret, now = Math.floor(Date.now() / 1000
     throw new PassportError("passport_invalid");
   }
   if (header?.alg !== "HS256") throw new PassportError("passport_invalid");
-  const expected = mac(secret, `${parts[0]}.${parts[1]}`);
-  const given = Buffer.from(parts[2], "base64url");
+  // Compare the text, not decoded bytes: a lenient decoder accepts several spellings of one signature.
+  const expected = Buffer.from(b64url(mac(secret, `${parts[0]}.${parts[1]}`)));
+  const given = Buffer.from(parts[2]);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new PassportError("passport_invalid");
   if (typeof payload?.exp !== "number") throw new PassportError("passport_invalid");
   if (payload.exp <= now) throw new PassportError("passport_expired");

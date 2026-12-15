@@ -16,6 +16,13 @@ it("rejects an expired passport", async () => {
 it("rejects a wrong signature", async () => {
   await expect(verifyPassport(await signPassport(P, "other"), sf)).rejects.toMatchObject({ code: "passport_invalid" });
 });
+it("rejects a signature written in a different but equivalent encoding", async () => {
+  // The last of 43 base64url characters carries 4 bits; the other 2 are ignored by a lenient decoder.
+  // Turning "w" into "x" keeps the decoded bytes but must not pass.
+  let t = "";
+  for (let i = 0; !t.endsWith("w"); i++) t = await signPassport({ ...P, user_id: `u${i}` }, "s3cret");
+  await expect(verifyPassport(t.slice(0, -1) + "x", sf, 1_900_000_000)).rejects.toMatchObject({ code: "passport_invalid" });
+});
 it("rejects an unknown app", async () => {
   await expect(verifyPassport(await signPassport({ ...P, app_id: "x" }, "s3cret"), sf)).rejects.toMatchObject({ code: "passport_invalid" });
 });

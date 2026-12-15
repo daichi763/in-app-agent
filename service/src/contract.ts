@@ -24,6 +24,8 @@ export type Manifest = {
   budget_upgrade_url?: string;
   /** The app's help center, shown when Mimo cannot answer a question itself. */
   help_url?: string;
+  /** App data the app never sends to Mimo (e.g. contract end dates). Mimo declines questions about them. */
+  restricted_topics?: string[];
 };
 
 export type SuggestedAction = { action: string; label: string; params?: Record<string, unknown> };

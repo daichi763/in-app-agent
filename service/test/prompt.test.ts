@@ -30,6 +30,23 @@ it("puts app name, pages and actions in the system prompt, and no help articles"
   expect(buildSystem(M)).toBe(s);
 });
 
+it("refuses questions about information Mimo is never given, including the app's own list", () => {
+  const s = buildSystem({ ...M, restricted_topics: ["契約終了日", "相談の種類"] });
+  expect(s).toContain("その内容にはお答えできません");
+  expect(s).toContain("契約終了日、相談の種類");
+  expect(s).toContain("生年月日");
+  // Without an app list, the fixed list still applies and no empty item is printed.
+  expect(buildSystem(M)).toContain("その内容にはお答えできません");
+  expect(buildSystem(M)).not.toContain("、、");
+});
+
+it("lets Mimo add what it can say for sure beyond the help articles, without inventing", () => {
+  const s = buildSystem(M);
+  expect(s).toContain("補足してよい");
+  expect(s).not.toContain("だけを根拠にする");
+  expect(s).toContain("存在しない機能や手順");
+});
+
 it("describes a trigger with notes first and open proposals", () => {
   const open = [{ id: "p1", title: "日報未提出 2名", summary: "佐藤さん・鈴木さん", priority: "low", options: [], status: "open", createdAt: 0 } as Proposal];
   const s = describeTrigger({ kind: "login", page: "dashboard" }, { userName: "森", open, attentionTotal: 4, notes: ["欠勤連絡に反応した"], now: new Date(Date.UTC(2026, 11, 15, 0)) });

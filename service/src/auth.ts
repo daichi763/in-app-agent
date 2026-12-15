@@ -67,7 +67,8 @@ export async function verifyPassport(
   const secret = secretFor(app_id);
   if (!secret) throw new AuthError("passport_invalid");
   const expected = await hmac(secret, `${parts[0]}.${parts[1]}`);
-  if (!sameBytes(expected, b64urlDecode(parts[2]))) throw new AuthError("passport_invalid");
+  // Compare the text, not decoded bytes: a lenient decoder accepts several spellings of one signature.
+  if (!sameBytes(enc.encode(b64urlEncode(expected)), enc.encode(parts[2]))) throw new AuthError("passport_invalid");
   if (exp <= now) throw new AuthError("passport_expired");
   return { app_id, tenant_id, user_id, name, role, exp };
 }

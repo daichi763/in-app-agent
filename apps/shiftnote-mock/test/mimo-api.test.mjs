@@ -28,6 +28,13 @@ test("rejects calls without a passport, with a bad one, or for another tenant", 
   assert.equal((await call("/mimo/attention", { auth: token({ tenant_id: "other" }) })).status, 403);
 });
 
+test("rejects a passport whose signature is written in an equivalent encoding", async () => {
+  // "w" and "x" decode to the same bytes in the last character; this used to fail the test above 1 time in 16.
+  let t = "";
+  for (let i = 0; !t.endsWith("w"); i++) t = token({ user_id: `u${i}` });
+  assert.equal((await call("/mimo/attention", { auth: t.slice(0, -1) + "x" })).status, 401);
+});
+
 test("issues a passport the API accepts", async () => {
   const r = await fetch(base + "/mimo/token", { method: "POST" });
   const { token: t, exp } = await r.json();

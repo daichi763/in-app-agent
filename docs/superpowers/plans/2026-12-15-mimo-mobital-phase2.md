@@ -25,6 +25,28 @@
 - Mobital のコメント・画面の文言は日本語で、まわりのコードと同じ書き方にする。
 - 作業ブランチは両方のリポジトリで `claude/bold-newton-m8onav`。
 
+## 利用者に確かめたこと（2026-12-15 の回答）
+
+- **Mobital のコードにはまだ触らない。** Task 1〜5 は、利用者が始めてよいと言うまで着手しない。サービス側（このリポジトリ）の準備だけを先に進める。
+- ボタンの操作: 4つ（`todo_done`・`todo_snooze`・`remind_daily_reports`・`approve_corrections`）で出発。ほかの候補を利用者に示して、足すかどうかを聞いている（下の「ボタンの候補」）。
+- 日報の手動リマインド（Task 3）: 作る方針はそのまま。ただし着手は上のとおり保留。
+- 労務の項目・相談の種類・フォローのメモは AI に送らない。**それを尋ねる質問には「その内容にはお答えできません」と答える。** → サービスのマニフェストに `restricted_topics`（アプリごとの送らない情報）を足し、プロンプトに断り方を書いた（済み）。Mobital のマニフェストでは `restricted_topics: ['契約終了日', '有給休暇の付与', '書類の期限', '相談の種類', 'フォローのメモ']` を返す。
+- ヘルプ: 画面の案内と用語集から作る。**記事にないことも、嘘をつかなければ補足してよい。** → プロンプトを「記事とデータを主な根拠にし、確かに言えることは補足してよい。存在しない機能・手順・数字は作らない」に変えた（済み）。
+
+### ボタンの候補（利用者の返事待ち）
+
+いまある Mobital の API で作れて、ダッシュボードの「やること」とつながるもの:
+
+| 候補 | 使う API | つながる「やること」 | 注意 |
+|---|---|---|---|
+| 希望（仮）のシフトを確定する | `POST /api/admin/shifts/confirm-requested` | `requested` | 重複・NG などの警告が出たら確定せず、シフト画面を案内する（`force` は使わない）。本人に通知が飛ぶ |
+| シフト希望に返事する（採用・見送り） | `POST /api/admin/shift-requests/:id/respond` | （一覧なし） | 見送りの理由は書かない（空で送る） |
+| 前日確認を「確認済み」にする | `POST /api/admin/shifts/:id/day-before-confirm` | `day_before` | 電話などで確かめた後に押すもの。1シフトずつ |
+| 出勤可能日の提出を頼む | `POST /api/admin/availability/remind` | （なし。締切前に出す） | 10分に1回まで（Mobital 側の既存の制限） |
+| お知らせの未読者へ再通知する | `POST /api/admin/notices/:id/remind` | （なし） | 10分に1回まで |
+
+入れないほうがよいもの: 休暇申請の承認（理由に健康のことが入りうる・労務）、プロフィール変更の承認（住所・連絡先）、前払いの承認（給与）、相談を対応済みにする（本文を見ずに判断できない）、仮登録の本登録・採用の合否（確かめる項目が多い）。
+
 ## Mobital の事実（調べた結果。タスクはこれを前提にする）
 
 - セッションの確かめは `src/api.ts:926` の `api.use('/*', …)`（`loadSessionUser`、`src/lib/auth.ts:133`）。管理の入口は `api.ts:1059-1065`（`auditMiddleware` → `hqViewAdminGuard` → `requirePerm('admin.access')` → `customRoleApiGuard` → `subscriptionGuard`）。
@@ -160,7 +182,7 @@ Expected: `FAIL  通行証なしは 401`（`/mimo/manifest` が無い）
 - セッションのミドルウェアの先頭: `const pre = mimoRequestUser(c.req.raw); if (pre) { c.set('user', pre); return next() }`（Cookie・セッションの延長・IP・二段階認証の確かめは飛ばす。それらは通行証を出すときに済んでいる）。
 - `mimoApp` の入口: `Authorization: Bearer` → `verifyPassport(token, env.MIMO_SECRET)` → `app_id === MIMO_APP_ID` → `loadUserById(Number(p.user_id))` が ok → `String(u.company_id) === p.tenant_id`・`can(u, 'admin.access')`・`u.role !== 'system_admin'`・`companyHasOption(u, 'mimo')`・`passportRole(u) === p.role`。通行証の誤りは 401 `{ error: code }`、それ以外は 403 `{ error: 'forbidden' }`。本文は 64KB まで（超えたら 413）。
 - `index.tsx`: `app.route('/mimo', mimoApp((r, env, ctx) => app.fetch(r, env, ctx)))` を `app.route('/api', api)` の後に置く。
-- マニフェスト（`version: '2026-12-15.1'`、`name: 'Mobital'`、`budget_upgrade_url: '/admin#account/billing'`、`admin_roles: ['company_admin']`）:
+- マニフェスト（`version: '2026-12-15.1'`、`name: 'Mobital'`、`budget_upgrade_url: '/admin#account/billing'`、`admin_roles: ['company_admin']`、`restricted_topics: ['契約終了日', '有給休暇の付与', '書類の期限', '相談の種類', 'フォローのメモ']`）:
   - `pages`: `dashboard`・`shifts`・`reports`・`corrections`・`consult`・`staff`・`follow`・`notifications` のうち、`ADMIN_MENU` でその人に見えるもの（`menuItemVisible`）。名前は `ADMIN_MENU` の `label`、説明は1行で書く。
   - `glossary`: `docs/glossary.md` の 4・6 章（案件・シフト、勤怠・日報・報告）から 8 語ほどを写す。
   - `reads`（すべて `max_rows: 20`）。各読み取りは `callAdmin` で呼ぶ管理の API のパスを持つ。`customRoleApiAllowed(u, 'GET', そのパス)` が false なら載せない。
