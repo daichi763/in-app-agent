@@ -101,6 +101,43 @@ it("passes the open screen from the widget to the model, without query strings",
   await r.text();
 });
 
+it("answers on OpenAI once the admin chose it, with the OpenAI key", async () => {
+  await env.DB.prepare("INSERT OR REPLACE INTO ai_settings (id, provider, routes, updated_at) VALUES (1, 'openai', ?, 0)")
+    .bind(JSON.stringify({ login: "gpt-6.1-terra", user_message: "gpt-6.1-terra", external_event: "gpt-6-luna", action_result: "gpt-6-luna" })).run();
+  try {
+    const token = await passport();
+    const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+    await runInDurableObject(stub, async (obj) => {
+      obj.env = { ...obj.env, AGENT_MODE: "live", ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: "sk-test" };
+    });
+    const sent: { auth: string | null; body: any }[] = [];
+    const appFetch = (globalThis.fetch as any).getMockImplementation();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input as RequestInfo, init);
+      if (new URL(req.url).hostname === "api.openai.com") {
+        sent.push({ auth: req.headers.get("Authorization"), body: await req.json() });
+        const done = { model: "gpt-6.1-terra", status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "はい、ここは日報の画面です。" }] }], usage: { input_tokens: 100, output_tokens: 10 } };
+        return new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "はい、ここは日報の画面です。" })}\n\ndata: ${JSON.stringify({ type: "response.completed", response: done })}\n\n`);
+      }
+      return appFetch(input, init);
+    });
+    const ev = await events(await post("/v1/turn", { trigger: { kind: "user_message", text: "ここは？" }, view: { page: "日報" } }, token));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].auth).toBe("Bearer sk-test");
+    expect(sent[0].body).toMatchObject({ model: "gpt-6.1-terra", store: false, stream: true });
+    expect(ev.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toBe("はい、ここは日報の画面です。");
+    // Without the OpenAI key, the rules answer instead.
+    await runInDurableObject(stub, async (obj) => {
+      obj.env = { ...obj.env, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: "sk-ant" };
+    });
+    const rules = await events(await post("/v1/turn", { trigger: { kind: "user_message", text: "ここは？" } }, token));
+    expect(sent).toHaveLength(1);
+    expect(rules.find((e) => e.type === "mode")).toEqual({ type: "mode", mode: "rules" });
+  } finally {
+    await env.DB.prepare("DELETE FROM ai_settings").run();
+  }
+});
+
 it("rejects unknown triggers", async () => {
   const r = await post("/v1/turn", { trigger: { kind: "page_view", page: "x" } }, await passport());
   expect(r.status).toBe(400);

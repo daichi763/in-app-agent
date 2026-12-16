@@ -7,14 +7,17 @@ import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
 import type { AgentEvent, Env, Passport, Proposal, Trigger, View } from "./contract";
+import { loadAiSettings } from "./ai-settings";
+import { anthropicDriver, openaiClient, openaiDriver } from "./drivers";
 import { anthropicModelClient } from "./model";
+import type { Provider } from "./models";
 import { openProposals, paramsFit, toClient, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
 export const RETENTION_MS = 30 * 86_400_000;
 
-type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number };
-type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number };
+type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number; provider?: Provider };
+type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number; provider?: Provider };
 
 const KEEP_CLOSED = 50; // closed cards kept so rules do not show the same item again
 const KEEP_NOTES = 20;
@@ -39,7 +42,7 @@ export class MimoSession extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const s = await ctx.storage.get<Stored>("state");
-      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive };
+      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive, provider: s.provider };
     });
   }
 
@@ -64,7 +67,7 @@ export class MimoSession extends DurableObject<Env> {
     const r = this.room;
     r.lastActive = Date.now();
     this.prune(r.lastActive);
-    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive };
+    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive, provider: r.provider };
     await this.ctx.storage.put("state", s);
     await this.ctx.storage.setAlarm(r.lastActive + RETENTION_MS);
   }
@@ -115,10 +118,14 @@ export class MimoSession extends DurableObject<Env> {
     const typingMs = this.env.TYPING_MS === undefined ? undefined : Number(this.env.TYPING_MS);
     const rules = (reason: "no_ai" | "error") =>
       runRulesTurn({ trigger, userName: passport.name, attention: () => client.attention(), store: this.room.store, emit, reason, typingMs });
-    const mode = this.env.AGENT_MODE ?? (this.env.ANTHROPIC_API_KEY ? "live" : "rules");
-    if (mode !== "live" || !this.env.ANTHROPIC_API_KEY) return rules("no_ai");
+    // The admin screen picks the provider; without that provider's key, the rules answer.
+    const ai = await loadAiSettings(this.env);
+    const key = ai.provider === "openai" ? this.env.OPENAI_API_KEY : this.env.ANTHROPIC_API_KEY;
+    const mode = this.env.AGENT_MODE ?? (key ? "live" : "rules");
+    if (mode !== "live" || !key) return rules("no_ai");
+    const driver = ai.provider === "openai" ? openaiDriver(openaiClient(key)) : anthropicDriver(anthropicModelClient(key));
     await runLiveWithFallback({
-      trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, model: anthropicModelClient(this.env.ANTHROPIC_API_KEY),
+      trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, driver, routes: JSON.stringify(ai.routes),
       env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, view, rules: () => rules("error"),
     });
   }

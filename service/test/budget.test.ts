@@ -25,6 +25,15 @@ it("prices unknown models as Opus 5.5 and dated ids by family", () => {
   expect(costYen("claude-sonnet-5-5-20261201", { input_tokens: 1_000_000, output_tokens: 0 }, 100)).toBeCloseTo(200, 6);
 });
 
+it("prices the OpenAI models, with cache reads and writes, and doubles input past 272K", () => {
+  const u = { input_tokens: 1000, cache_creation_input_tokens: 2000, cache_read_input_tokens: 10000, output_tokens: 500 };
+  expect(costYen("gpt-6.1-terra", u, 150)).toBeCloseTo(((1000 * 1 + 2000 * 1.25 + 10000 * 0.05 + 500 * 5) / 1e6) * 150, 6);
+  expect(costYen("gpt-6-luna", u, 150)).toBeCloseTo(((1000 * 0.1 + 2000 * 0.125 + 10000 * 0.01 + 500 * 0.5) / 1e6) * 150, 6);
+  expect(costYen("gpt-6.2-sol", { input_tokens: 200_000, output_tokens: 0 }, 100)).toBeCloseTo(40, 6);
+  // Over 272K input tokens: input and cache rates double, output is 1.5 times.
+  expect(costYen("gpt-6-luna", { input_tokens: 272_001, output_tokens: 1000 }, 150)).toBeCloseTo(((272_001 * 0.2 + 1000 * 0.75) / 1e6) * 150, 6);
+});
+
 it("monthKey uses Japan time", () => {
   expect(monthKey(Date.UTC(2026, 10, 30, 15, 0))).toBe("2026-12"); // 12/1 00:00 JST
   expect(monthKey(Date.UTC(2026, 10, 30, 14, 59))).toBe("2026-11");

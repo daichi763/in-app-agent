@@ -1,2 +1,5 @@
 APP_SECRET_SHIFTNOTE=dev-shiftnote-secret
 # ANTHROPIC_API_KEY=
+# OPENAI_API_KEY=
+# 管理画面（/admin/）を開くためのトークン。長いランダムな文字列にしてください。
+# ADMIN_TOKEN=

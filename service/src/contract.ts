@@ -91,6 +91,9 @@ export interface Env {
   TENANT_HUB: DurableObjectNamespace;
   ASSETS: Fetcher;
   ANTHROPIC_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  /** Bearer token for the admin screen (/admin/). Unset: the admin API is off. */
+  ADMIN_TOKEN?: string;
   AGENT_MODE?: "live" | "rules";
   MODEL_ROUTES: string;
   FX_JPY_PER_USD: string;

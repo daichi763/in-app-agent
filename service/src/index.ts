@@ -1,3 +1,4 @@
+import { handleAdmin } from "./admin";
 import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./auth";
 import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
@@ -150,6 +151,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     const r = await stub.fetch("https://hub/deliver", { method: "POST", body: JSON.stringify({ text: redact(e.text), user_ids: e.user_ids }) });
     return json(await r.json(), 202);
   }
+
+  const admin = await handleAdmin(req, env, Date.now());
+  if (admin) return admin;
 
   const budgetPath = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/budget$/);
   if (req.method === "PUT" && budgetPath) {

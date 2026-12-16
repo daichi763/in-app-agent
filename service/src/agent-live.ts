@@ -5,20 +5,22 @@ import { AppError, type AppClient } from "./apps";
 import { budgetStatus, recordUsage } from "./budget";
 import type { Emit, Env, Manifest, Passport, Trigger, View } from "./contract";
 import { runRulesTurn } from "./agent-rules";
-import { isApiError, type Message, type ModelClient } from "./model";
-import { buildSystem, buildTools, describeScreen, describeTrigger, type Tool } from "./prompt";
+import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
+import { modelInfo, type Provider } from "./models";
+import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prompt";
 import { openProposals, registerProposals, validateProposals, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
 export type AppPort = Pick<AppClient, "attention" | "read" | "helpSearch" | "action">;
-export type LiveSession = { messages: unknown[]; notes: string[]; store: ProposalStore };
+/** `provider` names whose items `messages` holds: the history cannot cross providers. */
+export type LiveSession = { messages: unknown[]; notes: string[]; store: ProposalStore; provider?: Provider };
 
 const MAX_CALLS = 8;
 const MAX_HISTORY_CHARS = 100_000;
 const MAX_RETRIES = 2;
 const DEFAULT_ROUTE = "claude-sonnet-5-5";
 
-const isHaiku = (model: string) => model.startsWith("claude-haiku");
+export { requestParams } from "./drivers";
 
 export function modelFor(trigger: Trigger["kind"], routes: string): string {
   try {
@@ -27,20 +29,6 @@ export function modelFor(trigger: Trigger["kind"], routes: string): string {
   } catch {
     return DEFAULT_ROUTE;
   }
-}
-
-export function requestParams(model: string, system: string, tools: Tool[], messages: unknown[]): Record<string, unknown> {
-  return {
-    model,
-    max_tokens: 16000,
-    // Haiku 5.5 has no server-side fallback: a refusal there is shown to the user.
-    ...(isHaiku(model) ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
-    output_config: { effort: "medium" },
-    cache_control: { type: "ephemeral" },
-    system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-    tools,
-    messages,
-  };
 }
 
 /** Holds back the first characters until it is clear the reply is not SILENT. */
@@ -76,14 +64,15 @@ function makeTextGate(emit: Emit) {
   };
 }
 
-type ToolUse = { type: "tool_use"; id: string; name: string; input: unknown };
-
 export async function runLiveTurn(ctx: {
   trigger: Trigger;
   passport: Passport;
   manifest: Manifest;
   app: AppPort;
-  model: ModelClient;
+  /** The provider's way of calling a model. */
+  driver: Driver;
+  /** Model per trigger, as JSON; the env default when not given. */
+  routes?: string;
   env: Env;
   session: LiveSession;
   emit: Emit;
@@ -93,8 +82,9 @@ export async function runLiveTurn(ctx: {
   view?: View;
 }): Promise<void> {
   const { trigger, passport: pp, manifest: m, app, env, session, emit } = ctx;
-  const model = modelFor(trigger.kind, env.MODEL_ROUTES);
-  const short = isHaiku(model);
+  const driver = ctx.driver;
+  const model = modelFor(trigger.kind, ctx.routes ?? env.MODEL_ROUTES);
+  const short = modelInfo(model)?.short ?? false;
   const isAdmin = m.admin_roles.includes(pp.role);
   let emitted = false;
   const say: Emit = (e) => {
@@ -117,7 +107,10 @@ export async function runLiveTurn(ctx: {
 
   // History is per login, and starts over when it gets too long (dropping only
   // the old part would invalidate the thinking blocks kept in it).
-  if (trigger.kind === "login" || JSON.stringify(session.messages).length > MAX_HISTORY_CHARS) {
+  // One provider cannot read the other's items, so a switch starts the history over too.
+  // Histories from before the provider was recorded are all Anthropic's. Short calls do not use it.
+  const switched = !short && (session.provider ?? "anthropic") !== driver.provider;
+  if (trigger.kind === "login" || switched || JSON.stringify(session.messages).length > MAX_HISTORY_CHARS) {
     session.messages = [];
     if (trigger.kind === "login") session.notes = [];
   }
@@ -132,8 +125,11 @@ export async function runLiveTurn(ctx: {
   // Short calls run on their own little history; long ones append to the session's.
   const history: unknown[] = short ? [] : session.messages;
   const start = history.length;
-  history.push({ role: "user", content: prompt });
-  if (!short) session.notes = [];
+  history.push(driver.userItem(prompt));
+  if (!short) {
+    session.notes = [];
+    session.provider = driver.provider;
+  }
 
   const system = buildSystem(m);
   const tools = buildTools(m, { short });
@@ -151,39 +147,39 @@ export async function runLiveTurn(ctx: {
         return;
       }
       const gate = makeTextGate(say);
-      let message: Message;
+      let step: Step;
       try {
-        message = await ctx.model.create(requestParams(model, system, tools, history), (d) => gate.push(d));
+        step = await driver.call(model, system, tools, history, (d) => gate.push(d));
         retries = 0;
       } catch (err) {
         // Once text is on screen a retry would print it again: give up instead.
-        if (isApiError(err) || gate.spoken || retries++ >= MAX_RETRIES) throw err;
+        if (driver.isApiError(err) || gate.spoken || retries++ >= MAX_RETRIES) throw err;
         call--; // a dropped stream: try the same call again
         continue;
       }
       gate.flush();
       spoken += gate.spoken;
-      await recordUsage(env, { at: ctx.now(), app_id: pp.app_id, tenant_id: pp.tenant_id, user_id: pp.user_id, trigger: trigger.kind, model: message.model, usage: message.usage });
+      await recordUsage(env, { at: ctx.now(), app_id: pp.app_id, tenant_id: pp.tenant_id, user_id: pp.user_id, trigger: trigger.kind, model: step.model, usage: step.usage });
       allowed = await budgetAllows(); // also raises the alert right after the call that crossed 80% / 100%
 
-      if (message.stop_reason === "refusal") {
+      if (step.stop === "refusal") {
         say({ type: "text", text: "すみません、この内容にはお答えできません。" });
         history.length = start; // a refused turn does not shape the next one
         return;
       }
-      history.push({ role: "assistant", content: message.content });
-      if (message.stop_reason === "pause_turn") continue;
+      history.push(...step.assistant);
+      if (step.stop === "pause") continue;
 
-      const uses = message.content.filter((b) => b.type === "tool_use") as unknown as ToolUse[];
+      const uses = step.toolUses;
       if (!uses.length) {
         if (gate.silent) emit({ type: "silent" });
         return;
       }
-      if (message.stop_reason === "max_tokens") throw new Error("tool input was cut off");
+      if (step.stop === "max_tokens") throw new Error("tool input was cut off");
 
       const results = [];
       for (const u of uses) results.push(await runTool(u));
-      history.push({ role: "user", content: results });
+      history.push(...driver.toolResults(results));
     }
   } catch (err) {
     history.length = start;
@@ -196,8 +192,9 @@ export async function runLiveTurn(ctx: {
     }
   }
 
-  async function runTool(u: ToolUse) {
-    const result = (content: string, is_error = false) => ({ type: "tool_result", tool_use_id: u.id, content: redact(content), ...(is_error ? { is_error: true } : {}) });
+  async function runTool(u: ToolUse): Promise<ToolResult> {
+    const result = (content: string, isError = false): ToolResult => ({ id: u.id, content: redact(content), isError });
+    if (u.badInput) return result("引数を JSON として読めませんでした。形を直してもう一度呼んでください。", true);
     try {
       if (u.name === "propose_actions") {
         const v = validateProposals(u.input, m);

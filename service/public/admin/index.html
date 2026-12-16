@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ミモの管理</title>
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<main>
+  <h1>ミモの管理</h1>
+
+  <section id="login">
+    <label for="token">管理用のトークン</label>
+    <div class="row">
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+      <button id="open" type="button">開く</button>
+    </div>
+    <p class="hint">サービスに設定した ADMIN_TOKEN を入れます。このタブを閉じるまで覚えています。</p>
+  </section>
+
+  <p id="message" role="status" aria-live="polite"></p>
+
+  <div id="settings" hidden>
+    <section>
+      <h2>AI の提供元</h2>
+      <div class="providers">
+        <label class="provider"><input type="radio" name="provider" value="anthropic"> Claude（Anthropic）<span class="key" id="key-anthropic"></span></label>
+        <label class="provider"><input type="radio" name="provider" value="openai"> OpenAI<span class="key" id="key-openai"></span></label>
+      </div>
+      <p class="hint">選んだ提供元の API キーがないときは、AI を使わない簡易モードで動きます。切り替えると、会話の流れは最初からになります。</p>
+    </section>
+
+    <section>
+      <h2>場面ごとのモデル</h2>
+      <table class="routes">
+        <tbody>
+          <tr><th>ログインしたとき</th><td><select data-trigger="login"></select></td></tr>
+          <tr><th>質問・頼みごと</th><td><select data-trigger="user_message"></select></td></tr>
+          <tr><th>出来事への反応</th><td><select data-trigger="external_event"></select></td></tr>
+          <tr><th>ボタンを押した後の報告</th><td><select data-trigger="action_result"></select></td></tr>
+        </tbody>
+      </table>
+      <p class="hint">料金は 100 万トークンあたりの米ドル（入力 / 出力）。「小」は短い応答用の安いモデルで、会話の履歴を使いません。</p>
+      <div class="row">
+        <button id="preset" type="button" class="secondary">おすすめに戻す</button>
+        <button id="save" type="button">保存</button>
+      </div>
+      <p class="hint" id="updated"></p>
+    </section>
+
+    <section>
+      <h2>今月の利用額</h2>
+      <table class="usage">
+        <thead><tr><th>モデル</th><th>呼び出し</th><th>金額</th></tr></thead>
+        <tbody id="usage"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<script src="admin.js"></script>
+</body>
+</html>

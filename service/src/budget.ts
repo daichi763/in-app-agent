@@ -1,5 +1,6 @@
 // Cost of each model call, the usage ledger and the monthly per-tenant cap.
 import type { Env } from "./contract";
+import { modelInfo, type Rates } from "./models";
 
 export type Usage = {
   input_tokens: number;
@@ -8,17 +9,12 @@ export type Usage = {
   output_tokens: number;
 };
 
-type Rates = { input: number; write: number; read: number; output: number }; // USD per 1M tokens
-const SONNET: Rates = { input: 2, write: 2.5, read: 0.1, output: 10 };
-const OPUS: Rates = { input: 4, write: 5, read: 0.2, output: 20 };
-const HAIKU_SMALL: Rates = { input: 0.1, write: 0.125, read: 0.01, output: 0.5 };
-const HAIKU_LARGE: Rates = { input: 0.5, write: 0.625, read: 0.05, output: 2.5 };
-const HAIKU_TIER_TOKENS = 100_000;
+/** Unknown models are priced as Opus 5.5, the highest price in the list. */
+const FALLBACK = modelInfo("claude-opus-5-5")!;
 
 function ratesFor(model: string, totalInput: number): Rates {
-  if (model.startsWith("claude-haiku-5-5")) return totalInput > HAIKU_TIER_TOKENS ? HAIKU_LARGE : HAIKU_SMALL;
-  if (model.startsWith("claude-sonnet-5-5")) return SONNET;
-  return OPUS; // Opus 5.5 and anything unknown: the safe (highest) price.
+  const m = modelInfo(model) ?? FALLBACK;
+  return m.long && totalInput > m.long.over ? m.long.rates : m.rates;
 }
 
 export function costYen(model: string, u: Usage, fx: number): number {
@@ -38,7 +34,7 @@ export function monthKey(at: number): string {
 }
 
 /** [start, end) of the Japan-time month containing `at`, as epoch ms. */
-function monthRange(at: number): [number, number] {
+export function monthRange(at: number): [number, number] {
   const d = new Date(at + JST_MS);
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();

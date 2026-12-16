@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { AppError } from "../src/apps";
 import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort } from "../src/agent-live";
+import { anthropicDriver, openaiDriver, type OpenAIClient, type OpenAIResponse } from "../src/drivers";
 import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
 import type { ProposalStore } from "../src/proposals";
@@ -45,8 +46,33 @@ async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app
   const session = opts.session ?? { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
   const events: AgentEvent[] = [];
   const s = scripted(replies);
-  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), model: s.client, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view });
+  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), driver: anthropicDriver(s.client), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view });
   return { events, calls: s.calls, session, tenant };
+}
+
+// ---------- the same loop on OpenAI ----------
+const OPENAI_ROUTES = JSON.stringify({ login: "gpt-6.1-terra", user_message: "gpt-6.1-terra", external_event: "gpt-6-luna", action_result: "gpt-6-luna" });
+const oaReply = (output: any[], model = "gpt-6.1-terra"): OpenAIResponse => ({ model, status: "completed", output, usage: { input_tokens: 100, output_tokens: 10 } });
+const oaText = (t: string) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text: t }] });
+const oaCall = (call_id: string, name: string, args: unknown) => ({ type: "function_call", call_id, name, arguments: typeof args === "string" ? args : JSON.stringify(args) });
+
+async function openaiTurn(trigger: Trigger, replies: OpenAIResponse[], opts: { session?: any; app?: AppPort } = {}) {
+  const tenant = `oa${++n}`;
+  const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
+  const session = opts.session ?? { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
+  const events: AgentEvent[] = [];
+  const calls: any[] = [];
+  const client: OpenAIClient = {
+    async create(body, onText) {
+      calls.push(structuredClone(body));
+      const r = replies.shift();
+      if (!r) throw new Error("script ran out");
+      for (const o of r.output) if (o.type === "message") for (const c of o.content) if (c.type === "output_text") onText(c.text);
+      return r;
+    },
+  };
+  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), driver: openaiDriver(client), routes: OPENAI_ROUTES, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0 });
+  return { events, calls, session, tenant };
 }
 const ledger = (tenant: string) => env.DB.prepare("SELECT model, trigger FROM usage_ledger WHERE tenant_id = ?").bind(tenant).all<any>();
 
@@ -111,6 +137,48 @@ it("answers a request with a button that runs nothing until it is pressed", asyn
   const shown = r.events.find((e) => e.type === "proposals") as any;
   expect(shown.proposals[0].options[0].label).toBe("リマインドを送る");
   expect(ran).toBe(0);
+});
+
+it("runs the same turn on OpenAI: function calls, cards, results back by call_id, usage priced", async () => {
+  const propose = oaCall("call_1", "propose_actions", { proposals: [{ title: "日報未提出 1名", summary: "鈴木さん", priority: "low", options: [{ label: "リマインドを送る", action: "send_report_reminders", params: { employee_ids: ["e1"] } }] }] });
+  const reasoning = { type: "reasoning", id: "rs_1", encrypted_content: "enc", summary: [] };
+  const r = await openaiTurn({ kind: "login", page: "dashboard" }, [oaReply([reasoning, propose]), oaReply([oaText("おはようございます、森さん。1件あります。")])]);
+  expect(r.events.find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+  expect(r.events.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toBe("おはようございます、森さん。1件あります。");
+  expect(r.calls[0].model).toBe("gpt-6.1-terra");
+  expect(r.calls[0].instructions).toContain("ミモ");
+  // The second call carries the first reply's items (reasoning included) and the result for call_1.
+  expect(r.calls[1].input.slice(1, 3)).toEqual([reasoning, propose]);
+  expect(r.calls[1].input[3]).toMatchObject({ type: "function_call_output", call_id: "call_1" });
+  expect(r.session.provider).toBe("openai");
+  const rows = (await ledger(r.tenant)).results;
+  expect(rows).toEqual([{ model: "gpt-6.1-terra", trigger: "login" }, { model: "gpt-6.1-terra", trigger: "login" }]);
+});
+
+it("short OpenAI calls run on Luna with only the attention and card tools", async () => {
+  const r = await openaiTurn({ kind: "external_event", text: "伊藤さんから欠勤連絡" }, [oaReply([oaText("欠員が出ました。")], "gpt-6-luna")]);
+  expect(r.calls[0].model).toBe("gpt-6-luna");
+  expect(r.calls[0].tools.map((t: any) => t.name)).toEqual(["get_attention", "propose_actions"]);
+});
+
+it("starts the history over when the provider changes", async () => {
+  const session = { provider: "anthropic", messages: [{ role: "user", content: "a" }, { role: "assistant", content: [text("b")] }], notes: [], store: { seq: 0, proposals: new Map() } };
+  const r = await openaiTurn({ kind: "user_message", text: "今日は？" }, [oaReply([oaText("はい。")])], { session });
+  expect(r.calls[0].input).toHaveLength(1);
+  expect(session.provider).toBe("openai");
+  expect(session.messages).toHaveLength(2);
+});
+
+it("does not run a tool whose arguments are not valid JSON", async () => {
+  let reads = 0;
+  const r = await openaiTurn(
+    { kind: "user_message", text: "明日のシフトは？" },
+    [oaReply([oaCall("call_9", "get_shifts", '{"date":')]), oaReply([oaText("すみません。")])],
+    { app: app({ read: async () => (reads++, { rows: [], total: 0 }) }) },
+  );
+  expect(reads).toBe(0);
+  expect(r.calls[1].input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "call_9" });
+  expect(r.calls[1].input.at(-1).output).toContain("エラー");
 });
 
 it("SILENT emits silent and no text", async () => {
@@ -201,7 +269,7 @@ it("an API error rolls the history back and is thrown", async () => {
   const session = { messages: [{ role: "user", content: "a" }, { role: "assistant", content: [text("b")] }], notes: [], store: { seq: 0, proposals: new Map() } };
   const failing: ModelClient = { create: async () => { throw Object.assign(new Error("overloaded"), { status: 529 }); } };
   await expect(
-    runLiveTurn({ trigger: { kind: "user_message", text: "?" }, passport: { app_id: "shiftnote", tenant_id: "err", user_id: "u0", name: "森", role: "manager", exp: 2e9 }, manifest: M, app: app(), model: failing, env, session, emit: () => {}, now: () => Date.now(), typingMs: 0 }),
+    runLiveTurn({ trigger: { kind: "user_message", text: "?" }, passport: { app_id: "shiftnote", tenant_id: "err", user_id: "u0", name: "森", role: "manager", exp: 2e9 }, manifest: M, app: app(), driver: anthropicDriver(failing), env, session, emit: () => {}, now: () => Date.now(), typingMs: 0 }),
   ).rejects.toThrow("overloaded");
   expect(session.messages).toHaveLength(2);
 });
@@ -214,7 +282,7 @@ async function guarded(trigger: Trigger, model: ModelClient, opts: { manifest?: 
   const events: AgentEvent[] = [];
   let rulesRan = 0;
   await runLiveWithFallback({
-    trigger, passport, manifest: opts.manifest ?? (async () => M), app: app(), model, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
+    trigger, passport, manifest: opts.manifest ?? (async () => M), app: app(), driver: anthropicDriver(model), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
     rules: async () => void rulesRan++,
   });
   const said = events.filter((e) => e.type === "text").map((e: any) => e.text).join("");
@@ -273,7 +341,7 @@ it("the budget fallback points to the app's help center when the manifest names 
   const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
   const events: AgentEvent[] = [];
   await runLiveTurn({
-    trigger: { kind: "user_message", text: "使い方は？" }, passport, manifest: { ...M, help_url: "https://help.test/shiftnote" }, app: app(), model: scripted([]).client, env,
+    trigger: { kind: "user_message", text: "使い方は？" }, passport, manifest: { ...M, help_url: "https://help.test/shiftnote" }, app: app(), driver: anthropicDriver(scripted([]).client), env,
     session: { messages: [], notes: [], store: { seq: 0, proposals: new Map() } }, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
   });
   expect(events.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toContain("https://help.test/shiftnote");

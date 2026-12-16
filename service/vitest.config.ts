@@ -8,7 +8,7 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations, APP_SECRET_SHIFTNOTE: "test-shiftnote-secret", TYPING_MS: "0" } },
+        miniflare: { bindings: { TEST_MIGRATIONS: migrations, APP_SECRET_SHIFTNOTE: "test-shiftnote-secret", TYPING_MS: "0", ADMIN_TOKEN: "test-admin-token" } },
       }),
     ],
     test: { setupFiles: ["./test/apply-migrations.ts"] },

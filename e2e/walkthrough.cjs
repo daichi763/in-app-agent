@@ -47,7 +47,7 @@ async function boot() {
   const wrangler = path.join(svc, "node_modules/.bin/wrangler");
   execFileSync(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--persist-to", persist], { cwd: svc, env, stdio: "ignore" });
   execFileSync(wrangler, ["d1", "execute", "DB", "--local", "--persist-to", persist, "--file", "scripts/seed-dev.sql"], { cwd: svc, env, stdio: "ignore" });
-  start("service", wrangler, ["dev", "--port", "8787", "--persist-to", persist, "--var", "AGENT_MODE:rules", "--var", `APP_SECRET_SHIFTNOTE:${SECRET}`, "--var", "TYPING_MS:4"], { cwd: svc, env });
+  start("service", wrangler, ["dev", "--port", "8787", "--persist-to", persist, "--var", "AGENT_MODE:rules", "--var", `APP_SECRET_SHIFTNOTE:${SECRET}`, "--var", "TYPING_MS:4", "--var", "ADMIN_TOKEN:e2e-admin-token"], { cwd: svc, env });
   const mock = path.join(ROOT, "apps/shiftnote-mock");
   execFileSync("node", ["scripts/sri.mjs"], { cwd: mock, stdio: "ignore" });
   // 通行証は 5 秒で切れる（Review Focus 1）
@@ -271,6 +271,34 @@ async function main() {
         return el && { src: el.currentSrc, paused: el.paused, ready: el.readyState, shown: getComputedStyle(el).opacity };
       });
       expect(v && v.src.endsWith("/mimo-char/b2/idle.webm") && !v.paused && v.ready >= 2 && v.shown === "1", `待機の動画: ${JSON.stringify(v)}`);
+    });
+
+    await check("13. 管理画面で AI を OpenAI に切り替えて保存でき、開き直しても残る", async () => {
+      const admin = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+      try {
+        await admin.goto(`${SERVICE}/admin/`);
+        await admin.locator("#token").fill("違うトークン");
+        await admin.locator("#open").click();
+        await admin.locator("#message", { hasText: "トークンが違います" }).waitFor({ timeout: 5000 });
+        await admin.locator("#token").fill("e2e-admin-token");
+        await admin.locator("#open").click();
+        await admin.locator("#settings:not([hidden])").waitFor({ timeout: 5000 });
+        expect(await admin.locator('input[name="provider"][value="anthropic"]').isChecked(), "最初は Claude のはず");
+        await admin.locator('input[name="provider"][value="openai"]').check();
+        expect((await admin.locator('select[data-trigger="user_message"]').inputValue()) === "gpt-6.1-terra", "質問はおすすめの Terra になるはず");
+        expect((await admin.locator('select[data-trigger="external_event"]').inputValue()) === "gpt-6-luna", "出来事はおすすめの Luna になるはず");
+        expect((await admin.locator('select[data-trigger="login"] option').allInnerTexts()).every((t) => t.startsWith("GPT")), "OpenAI のモデルだけが選べるはず");
+        await admin.locator('select[data-trigger="user_message"]').selectOption("gpt-6.2-sol");
+        await admin.locator("#save").click();
+        await admin.locator("#message", { hasText: "保存しました" }).waitFor({ timeout: 5000 });
+        await admin.reload();
+        await admin.locator("#settings:not([hidden])").waitFor({ timeout: 5000 }); // トークンはタブを閉じるまで覚えている
+        expect(await admin.locator('input[name="provider"][value="openai"]').isChecked(), "開き直したら OpenAI のはず");
+        expect((await admin.locator('select[data-trigger="user_message"]').inputValue()) === "gpt-6.2-sol", "質問は Sol のはず");
+        expect((await admin.locator("#key-openai").innerText()).includes("未設定"), "OpenAI のキーが未設定と出るはず");
+      } finally {
+        await admin.close();
+      }
     });
 
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);

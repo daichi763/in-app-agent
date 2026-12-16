@@ -30,7 +30,7 @@ async function hmac(secret: string, data: string): Promise<Uint8Array> {
 }
 
 /** Constant-time comparison; lengths are compared without an early exit. */
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   let diff = a.length ^ b.length;
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
