@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { buildSystem, buildTools, describeTrigger } from "../src/prompt";
+import { buildSystem, buildTools, describeScreen, describeTrigger } from "../src/prompt";
 import type { Proposal } from "../src/contract";
 import { M } from "./fixtures";
 
@@ -51,13 +51,41 @@ it("describes a trigger with notes first and open proposals", () => {
   const open = [{ id: "p1", title: "日報未提出 2名", summary: "佐藤さん・鈴木さん", priority: "low", options: [], status: "open", createdAt: 0 } as Proposal];
   const s = describeTrigger({ kind: "login", page: "dashboard" }, { userName: "森", open, attentionTotal: 4, notes: ["欠勤連絡に反応した"], now: new Date(Date.UTC(2026, 11, 15, 0)) });
   expect(s.startsWith("[その間のできごと]\n- 欠勤連絡に反応した")).toBe(true);
-  expect(s).toContain("[きっかけ: login] 森さんがログインしました。表示中の画面: dashboard");
+  expect(s).toContain("[きっかけ: login] 森さんがログインしました。");
   expect(s).toContain("4件");
   expect(s).toContain("[未処理の提案（1件）]\n- 日報未提出 2名: 佐藤さん・鈴木さん");
   expect(s).toContain("2026/12/15");
   const q = describeTrigger({ kind: "user_message", text: "有給は？" }, { userName: "森", open: [], notes: [], now: new Date() });
   expect(q.startsWith("[きっかけ: user_message] 森さんからの質問・依頼:\n有給は？")).toBe(true);
   expect(q).toContain("[未処理の提案（0件）]\nなし");
+});
+
+it("names the screen the user has open on every kind of turn", () => {
+  const ctx = { userName: "森", open: [], notes: [], now: new Date(Date.UTC(2026, 11, 15, 3)), screen: "シフト（shifts）" };
+  expect(describeTrigger({ kind: "user_message", text: "この画面の使い方は？" }, ctx)).toContain("[表示中の画面] シフト（shifts）");
+  expect(describeTrigger({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "r" }, ctx)).toContain("[表示中の画面] シフト（shifts）");
+  expect(describeTrigger({ kind: "user_message", text: "?" }, { ...ctx, screen: undefined })).not.toContain("[表示中の画面]");
+});
+
+it("matches the open screen to the manifest's pages by address, id or name", () => {
+  const pages = [
+    { id: "dashboard", name: "ダッシュボード", description: "", path: "#dashboard" },
+    { id: "shifts", name: "シフト", description: "", path: "#shifts" },
+    { id: "staff", name: "スタッフ", description: "", path: "/admin/staff" },
+    { id: "reports", name: "日報", description: "" },
+  ];
+  expect(describeScreen(pages, { page: "Mobital 管理", path: "/admin#shifts/2026-12" })).toBe("シフト（shifts）");
+  expect(describeScreen(pages, { page: "x", path: "/admin/staff/12" })).toBe("スタッフ（staff）");
+  expect(describeScreen(pages, { page: "x", path: "/admin/staffing" })).toBe("「x」（画面の一覧にない画面）");
+  expect(describeScreen(pages, { page: "reports" })).toBe("日報（reports）");
+  expect(describeScreen(pages, { page: " 日報 " })).toBe("日報（reports）");
+  expect(describeScreen(pages, { page: "鈴木さん（090-1234-5678）の詳細" })).toBe("「鈴木さん（***）の詳細」（画面の一覧にない画面）");
+  expect(describeScreen(pages, {})).toBeUndefined();
+  expect(describeScreen(pages, undefined)).toBeUndefined();
+});
+
+it("tells the model that this screen means the one on display", () => {
+  expect(buildSystem(M)).toContain("「この画面」「ここ」は [表示中の画面] のこと");
 });
 
 it("tells the model when a pressed action did not go through", () => {

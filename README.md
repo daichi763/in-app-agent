@@ -80,7 +80,7 @@ npm run e2e
    <script src="https://<ミモのサービス>/mimo.v1.js" data-app="<app_id>" data-token-url="/mimo/token"
      integrity="sha384-…" crossorigin="anonymous" async></script>
    ```
-   画面とは `window` のイベント2つ（`mimo:navigate-request` で画面を移す、`mimo:state-changed` で読み直す）と、`<body data-mimo-page="画面の名前">` でつながります。`data-accent` でアクセントの色を変えられます。
+   画面とは `window` のイベント2つ（`mimo:navigate-request` で画面を移す、`mimo:state-changed` で読み直す）と、`<body data-mimo-page="画面の名前">` でつながります。ミモは話しかけられるたびに、その名前と画面の場所（`?` 以降は送りません）を読み、マニフェストの画面の一覧と照らして「いま開いている画面」として AI に伝えます。`data-accent` でアクセントの色を変えられます。
 4. **出来事を送る**（任意）：欠勤連絡などが起きたら、`POST /v1/events` に `{ app_id, tenant_id, text }` を署名付き（`X-Mimo-App`・`X-Mimo-Timestamp`・`X-Mimo-Signature = hex(HMAC(秘密鍵, ts + "." + メソッド + "." + パス + "." + 本文))`）で送ります。
 5. **サービスに登録する**：D1 の `apps` に `app_id`・`base_url`・`origin`・`secret_name`（`APP_SECRET_` で始まる秘密の名前）を入れ、その秘密を Workers に設定します（開発用は `service/scripts/seed-dev.sql`）。
 

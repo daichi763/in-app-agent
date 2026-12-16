@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { AppError } from "../src/apps";
 import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort } from "../src/agent-live";
-import type { AgentEvent, Passport, Trigger } from "../src/contract";
+import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
 import type { ProposalStore } from "../src/proposals";
 import { M } from "./fixtures";
@@ -39,13 +39,13 @@ const app = (over: Partial<AppPort> = {}): AppPort => ({
 });
 
 let n = 0;
-async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string } = {}) {
+async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string; view?: View } = {}) {
   const tenant = opts.tenant ?? `live${++n}`;
   const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: opts.role ?? "manager", exp: 2e9 };
   const session = opts.session ?? { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
   const events: AgentEvent[] = [];
   const s = scripted(replies);
-  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), model: s.client, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0 });
+  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), model: s.client, env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view });
   return { events, calls: s.calls, session, tenant };
 }
 const ledger = (tenant: string) => env.DB.prepare("SELECT model, trigger FROM usage_ledger WHERE tenant_id = ?").bind(tenant).all<any>();
@@ -90,6 +90,13 @@ it("notes reach the next long turn once", async () => {
   const r = await turn({ kind: "user_message", text: "今日は？" }, [msg([text("はい。")], "end_turn")], { session });
   expect(r.calls[0].messages[0].content).toContain("[その間のできごと]");
   expect(session.notes).toEqual([]);
+});
+
+it("tells the model which screen is open, from the manifest's pages", async () => {
+  const r = await turn({ kind: "user_message", text: "この画面の使い方は？" }, [msg([text("はい。")], "end_turn")], { view: { page: "シフト" } });
+  expect(r.calls[0].messages[0].content).toContain("[表示中の画面] シフト（shifts）");
+  const login = await turn({ kind: "login", page: "日報" }, [msg([text("おはようございます。")], "end_turn")]);
+  expect(login.calls[0].messages[0].content).toContain("[表示中の画面] 日報（reports）");
 });
 
 it("SILENT emits silent and no text", async () => {

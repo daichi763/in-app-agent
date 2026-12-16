@@ -79,7 +79,13 @@ async function main() {
   const turns = [];
   const unauthorized = [];
   const pageErrors = [];
-  page.on("request", (r) => r.url().startsWith(`${SERVICE}/v1/turn`) && turns.push(JSON.parse(r.postData() || "{}").trigger?.kind));
+  const turnBodies = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith(`${SERVICE}/v1/turn`)) return;
+    const body = JSON.parse(r.postData() || "{}");
+    turns.push(body.trigger?.kind);
+    turnBodies.push(body);
+  });
   page.on("response", (r) => r.url().startsWith(SERVICE) && r.status() === 401 && unauthorized.push(r.url()));
   page.on("pageerror", (e) => pageErrors.push(e.message));
 
@@ -214,6 +220,20 @@ async function main() {
       expect(unauthorized.length > before, "期限切れの 401 を通っていない");
       expect(!(await log()).includes("通信に失敗"), "エラーが出た");
       await page.unroute("**/mimo/token");
+    });
+
+    await check("12. 質問には、そのとき開いている画面の名前と場所が付く", async () => {
+      await page.locator('.sidebar nav a[data-page="reports"]').click();
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      const before = turnBodies.length;
+      await page.locator(".agent-input input").fill("この画面では何ができますか？");
+      await page.locator(".agent-input button").click();
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      const sent = turnBodies.slice(before).find((b) => b.trigger?.kind === "user_message");
+      expect(sent, "質問の turn が送られていない");
+      expect(sent.view?.page === "日報", `画面の名前: ${JSON.stringify(sent.view)}`);
+      expect(/#reports$/.test(sent.view?.path || ""), `画面の場所: ${JSON.stringify(sent.view)}`);
+      await page.locator('.sidebar nav a[data-page="dashboard"]').click();
     });
 
     await check("5. 全部処理すると「対応事項は以上です」、カーソルを外すと 2.5 秒以内に隅へ", async () => {

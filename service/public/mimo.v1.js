@@ -3,7 +3,8 @@
 // アプリとは window のイベント2つだけでつながる:
 //   mimo:navigate-request（detail: { page }）… 画面を移してほしい
 //   mimo:state-changed … データが変わったので画面を読み直してほしい
-// 表示中の画面の名前は <body data-mimo-page="…"> から読む。
+// 表示中の画面の名前は <body data-mimo-page="…"> から読む（なければタブの題名）。
+// 話しかけるたびに、そのときの画面の名前と場所（? 以降は送らない）をサービスへ添える。
 (() => {
   const script = document.currentScript;
   if (!script || window.__mimo) return;
@@ -65,6 +66,8 @@
   }
 
   const pageName = () => (document.body.dataset.mimoPage || document.title).slice(0, 100);
+  // 検索語などが入りうる「?」以降は送らない
+  const currentView = () => ({ page: pageName(), path: (location.pathname + location.hash).replace(/\?[^#]*/g, "").slice(0, 200) });
   const signal = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
   // ---------- 状態 ----------
@@ -445,7 +448,7 @@
     let peekText = "";
 
     try {
-      const res = await api("/v1/turn", { trigger });
+      const res = await api("/v1/turn", { trigger, view: currentView() });
       if (!res.ok || !res.body) throw new Error(`turn ${res.status}`);
       await readSse(res.body, async (e) => {
         if (e.type === "mode") ui.mode.textContent = e.mode === "live" ? "AI" : "簡易";

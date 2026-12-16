@@ -74,6 +74,33 @@ it("an expired passport says so", async () => {
   expect(await r.json()).toEqual({ error: "passport_expired" });
 });
 
+it("passes the open screen from the widget to the model, without query strings", async () => {
+  const token = await passport();
+  const stub = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+  await runInDurableObject(stub, async (obj) => {
+    obj.env = { ...obj.env, AGENT_MODE: "live", ANTHROPIC_API_KEY: "test-key" };
+  });
+  const sent: any[] = [];
+  const appFetch = (globalThis.fetch as any).getMockImplementation();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input as RequestInfo, init);
+    if (new URL(req.url).hostname === "api.anthropic.com") {
+      sent.push(await req.json());
+      return Response.json({ type: "error", error: { type: "invalid_request_error", message: "test" } }, { status: 400 });
+    }
+    return appFetch(input, init);
+  });
+  await events(await post("/v1/turn", { trigger: { kind: "user_message", text: "この画面は？" }, view: { page: "シフト", path: "/app?name=鈴木#shifts" } }, token));
+  expect(sent).toHaveLength(1);
+  const prompt = JSON.stringify(sent[0].messages);
+  expect(prompt).toContain("[表示中の画面] シフト（shifts）");
+  expect(prompt).not.toContain("鈴木");
+  // A malformed view is ignored, not refused.
+  const r = await post("/v1/turn", { trigger: { kind: "user_message", text: "?" }, view: 5 }, token);
+  expect(r.status).toBe(200);
+  await r.text();
+});
+
 it("rejects unknown triggers", async () => {
   const r = await post("/v1/turn", { trigger: { kind: "page_view", page: "x" } }, await passport());
   expect(r.status).toBe(400);

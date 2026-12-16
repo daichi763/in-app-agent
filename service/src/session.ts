@@ -6,7 +6,7 @@ import { runLiveWithFallback } from "./agent-live";
 import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
-import type { AgentEvent, Env, Passport, Proposal, Trigger } from "./contract";
+import type { AgentEvent, Env, Passport, Proposal, Trigger, View } from "./contract";
 import { anthropicModelClient } from "./model";
 import { openProposals, paramsFit, toClient, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
@@ -87,7 +87,7 @@ export class MimoSession extends DurableObject<Env> {
     return json({ error: "not_found" }, 404);
   }
 
-  private turn(caller: Caller, body: { trigger: Trigger }): Response {
+  private turn(caller: Caller, body: { trigger: Trigger; view?: View }): Response {
     const { readable, writable } = new TransformStream<Uint8Array>();
     const writer = writable.getWriter();
     const enc = new TextEncoder();
@@ -95,7 +95,7 @@ export class MimoSession extends DurableObject<Env> {
     this.ctx.waitUntil(
       this.serial(async () => {
         try {
-          await this.runTurn(caller, body.trigger, emit);
+          await this.runTurn(caller, body.trigger, emit, body.view);
         } catch (e) {
           console.error("[turn]", e);
           emit({ type: "error", text: "うまく処理できませんでした。少し待ってからもう一度お試しください。" });
@@ -109,7 +109,7 @@ export class MimoSession extends DurableObject<Env> {
     return new Response(readable, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
   }
 
-  private async runTurn(caller: Caller, trigger: Trigger, emit: (e: AgentEvent) => void): Promise<void> {
+  private async runTurn(caller: Caller, trigger: Trigger, emit: (e: AgentEvent) => void, view?: View): Promise<void> {
     const { passport, token, app } = caller;
     const client = new AppClient(app, token);
     const typingMs = this.env.TYPING_MS === undefined ? undefined : Number(this.env.TYPING_MS);
@@ -119,7 +119,7 @@ export class MimoSession extends DurableObject<Env> {
     if (mode !== "live" || !this.env.ANTHROPIC_API_KEY) return rules("no_ai");
     await runLiveWithFallback({
       trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, model: anthropicModelClient(this.env.ANTHROPIC_API_KEY),
-      env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, rules: () => rules("error"),
+      env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, view, rules: () => rules("error"),
     });
   }
 

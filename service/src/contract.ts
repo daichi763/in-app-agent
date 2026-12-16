@@ -43,6 +43,9 @@ export type ReadResult = { rows: unknown[]; total: number; cursor?: string };
 export type ActionResult = { ok: boolean; message: string };
 export type HelpArticle = { title: string; body: string; url?: string };
 
+/** What the widget sees of the open screen: its name (data-mimo-page or the title) and address without query strings. */
+export type View = { page?: string; path?: string };
+
 export type Trigger =
   | { kind: "login"; page: string }
   | { kind: "user_message"; text: string }

@@ -2,7 +2,7 @@ import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./aut
 import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
 import { redact } from "./redact";
-import type { Env, Passport, Trigger } from "./contract";
+import type { Env, Passport, Trigger, View } from "./contract";
 import { CALLER_HEADER, RETENTION_MS, hubName, roomName, type Caller } from "./session";
 import { ADMIN_HEADER } from "./hub";
 
@@ -61,6 +61,16 @@ function validTrigger(t: any): t is Trigger {
   if (t.kind === "user_message") return str(t.text) && t.text.trim().length > 0;
   if (t.kind === "external_event") return str(t.text);
   return str(t.proposalTitle, 100) && str(t.optionLabel, 100) && str(t.result) && (t.ok === undefined || typeof t.ok === "boolean");
+}
+
+/** The widget's view of the open screen. Optional and never refused: anything malformed is dropped. */
+function parseView(v: any): View | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const view: View = {};
+  if (typeof v.page === "string" && v.page.trim()) view.page = v.page.slice(0, 100);
+  // Query strings can carry search words (names, phone numbers); only the address itself is kept.
+  if (typeof v.path === "string") view.path = v.path.replace(/\?[^#]*/g, "").slice(0, 200);
+  return view.page || view.path ? view : undefined;
 }
 
 /** Opens the caller's event stream on their tenant's hub. */
@@ -122,7 +132,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (req.method === "POST" && url.pathname === "/v1/turn") {
     const body = await readJson(req);
     if (!validTrigger(body?.trigger)) return json({ error: "bad_request" }, 400);
-    return toRoom(req, env, "/v1/turn", JSON.stringify({ trigger: body.trigger }));
+    return toRoom(req, env, "/v1/turn", JSON.stringify({ trigger: body.trigger, view: parseView(body.view) }));
   }
   if (req.method === "POST" && url.pathname === "/v1/choose") {
     const body = await readJson(req);

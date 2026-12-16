@@ -3,10 +3,10 @@
 // model per trigger, short calls on Haiku, budget checks, redaction.
 import { AppError, type AppClient } from "./apps";
 import { budgetStatus, recordUsage } from "./budget";
-import type { Emit, Env, Manifest, Passport, Trigger } from "./contract";
+import type { Emit, Env, Manifest, Passport, Trigger, View } from "./contract";
 import { runRulesTurn } from "./agent-rules";
 import { isApiError, type Message, type ModelClient } from "./model";
-import { buildSystem, buildTools, describeTrigger, type Tool } from "./prompt";
+import { buildSystem, buildTools, describeScreen, describeTrigger, type Tool } from "./prompt";
 import { openProposals, registerProposals, validateProposals, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
@@ -89,6 +89,8 @@ export async function runLiveTurn(ctx: {
   emit: Emit;
   now: () => number;
   typingMs?: number;
+  /** The open screen, as the widget saw it. */
+  view?: View;
 }): Promise<void> {
   const { trigger, passport: pp, manifest: m, app, env, session, emit } = ctx;
   const model = modelFor(trigger.kind, env.MODEL_ROUTES);
@@ -123,7 +125,10 @@ export async function runLiveTurn(ctx: {
   const safeTrigger = redactTrigger(trigger);
   // A short call sees no history, only how many items need attention (design 8.2).
   const attentionTotal = short ? await app.attention().then((a) => a.total, () => undefined) : undefined;
-  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: openProposals(session.store), attentionTotal, notes: session.notes, now: new Date(ctx.now()) });
+  // Older widgets name the screen only at login, in the trigger.
+  const view = ctx.view ?? (trigger.kind === "login" ? { page: trigger.page } : undefined);
+  const screen = describeScreen(m.pages, view);
+  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: openProposals(session.store), attentionTotal, notes: session.notes, now: new Date(ctx.now()), screen });
   // Short calls run on their own little history; long ones append to the session's.
   const history: unknown[] = short ? [] : session.messages;
   const start = history.length;
