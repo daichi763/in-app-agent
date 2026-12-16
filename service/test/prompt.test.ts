@@ -88,6 +88,17 @@ it("tells the model that this screen means the one on display", () => {
   expect(buildSystem(M)).toContain("「この画面」「ここ」は [表示中の画面] のこと");
 });
 
+it("tells the model to answer a request with a button, or with the screen and steps", () => {
+  const s = buildSystem(M);
+  // A request that an action covers becomes a button; nothing runs until it is pressed.
+  expect(s).toContain("頼まれた作業が「操作」にあれば、propose_actions でその操作のボタンを出す");
+  expect(s).toContain("実行した・送ったとは言わない");
+  expect(s).toContain("対象がはっきりしないときは、ボタンを出す前に聞き返す");
+  // A request that no action covers: say so, open the screen, give short steps.
+  expect(s).toContain("「操作」にない作業は、自分では実行できないと短く伝え");
+  expect(s).toContain("open_page の選択肢");
+});
+
 it("tells the model when a pressed action did not go through", () => {
   const ctx = { userName: "森", open: [], notes: [], now: new Date(Date.UTC(2026, 11, 15, 3)) };
   const failed = describeTrigger({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "すでに処理済みでした。", ok: false }, ctx);

@@ -99,6 +99,20 @@ it("tells the model which screen is open, from the manifest's pages", async () =
   expect(login.calls[0].messages[0].content).toContain("[表示中の画面] 日報（reports）");
 });
 
+it("answers a request with a button that runs nothing until it is pressed", async () => {
+  let ran = 0;
+  const r = await turn(
+    { kind: "user_message", text: "鈴木さんに日報の催促をして" },
+    [msg([propose()], "tool_use"), msg([text("鈴木さんにリマインドを送りますか？下のボタンで実行します。")], "end_turn")],
+    { app: app({ action: async () => (ran++, { ok: true, message: "ok" }) }) },
+  );
+  // A request gets the full toolset: reads to look up who, and propose_actions for the button.
+  expect(r.calls[0].tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["get_attention", "propose_actions", ...M.reads.map((x) => x.name)]));
+  const shown = r.events.find((e) => e.type === "proposals") as any;
+  expect(shown.proposals[0].options[0].label).toBe("リマインドを送る");
+  expect(ran).toBe(0);
+});
+
 it("SILENT emits silent and no text", async () => {
   const r = await turn({ kind: "external_event", text: "x" }, [msg([text("SILENT")], "end_turn", "claude-haiku-5-5")]);
   expect(r.events.map((e) => e.type)).toEqual(["mode", "silent"]);
