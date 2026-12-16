@@ -11,7 +11,7 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MimoSession", "TenantHub"] }],
-  "d1_databases": [{ "binding": "DB", "database_name": "mimo", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "mimo-production", "database_id": "3b01a716-d525-4f80-b030-9fbb7879df92", "migrations_dir": "migrations" }],
   "assets": { "directory": "public", "binding": "ASSETS" },
   "triggers": { "crons": ["17 3 * * *"] },
   "vars": {
