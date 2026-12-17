@@ -97,3 +97,29 @@
 }
 .agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }
 .agent-card-detail { font-size: 12px; color: #4b5263; background: #f6f7f9; border-radius: 6px; padding: 5px 8px; margin: 6px 0 2px; }
+
+/* --- 画面の案内 --- */
+/* 光らせる枠。周りを少し暗くする。押す操作は下の画面にそのまま届く */
+.agent-spot {
+  position: fixed; border-radius: 8px; pointer-events: none;
+  box-shadow: 0 0 0 4px var(--agent-accent), 0 0 0 9999px rgba(15, 20, 35, .28);
+  animation: agentSpotIn .25s ease;
+}
+@keyframes agentSpotIn { from { opacity: 0; } to { opacity: 1; } }
+/* 付き添いの吹き出し（隅の吹き出しと同じ見た目） */
+.agent-guide {
+  position: absolute; max-width: 280px; padding: 10px 12px; border-radius: 12px;
+  background: #fff; border: 1px solid #e3e6eb; box-shadow: 0 6px 18px rgba(20, 30, 60, .14);
+  font-size: 13px; line-height: 1.55; color: #1f2430; pointer-events: auto; animation: agentCardIn .2s ease;
+}
+.agent-spot[hidden], .agent-guide[hidden], .agent-guide button[hidden] { display: none; }
+.agent-guide-say { white-space: pre-wrap; }
+.agent-guide-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.agent-guide-actions button { border: 1px solid #d7dce4; background: #fff; color: #1f2430; border-radius: 8px; padding: 4px 11px; font-size: 12.5px; cursor: pointer; }
+.agent-guide-actions button:hover { background: #f8f9fb; }
+.agent-guide-next, .agent-guide-resume { order: 1; }
+.agent-guide-actions .agent-guide-next, .agent-guide-actions .agent-guide-resume { background: var(--agent-accent); border-color: var(--agent-accent); color: #fff; }
+.agent-msg.guide { border-left: 3px solid var(--agent-accent); padding-left: 9px; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-spot, .agent-guide { animation: none; }
+}

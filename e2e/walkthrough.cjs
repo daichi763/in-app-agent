@@ -87,6 +87,8 @@ async function main() {
     turns.push(body.trigger?.kind);
     turnBodies.push(body);
   });
+  const misses = [];
+  page.on("request", (r) => r.url().startsWith(`${SERVICE}/v1/guide-miss`) && misses.push(r.postData()));
   page.on("response", (r) => r.url().startsWith(SERVICE) && r.status() === 401 && unauthorized.push(r.url()));
   page.on("pageerror", (e) => pageErrors.push(e.message));
 
@@ -99,6 +101,24 @@ async function main() {
   const optionsOk = async () => {
     const n = await page.locator(".agent-options button").count();
     expect(n >= 1 && n <= 3, `選択肢が ${n} 個`);
+  };
+  // 光らせる枠と吹き出し
+  const spotShown = () => page.locator(".agent-spot").isVisible();
+  const guideSay = () => page.locator(".agent-guide-say").textContent();
+  const waitSay = (t, timeout = 10000) => page.waitForFunction((x) => document.querySelector(".agent-guide-say")?.textContent.includes(x), t, { timeout });
+  const rectOf = (sel) => page.evaluate((s) => {
+    const rs = [...document.querySelectorAll(s)].map((el) => el.getBoundingClientRect()).filter((r) => r.width && r.height);
+    if (!rs.length) return null;
+    return { left: Math.min(...rs.map((r) => r.left)), top: Math.min(...rs.map((r) => r.top)), right: Math.max(...rs.map((r) => r.right)), bottom: Math.max(...rs.map((r) => r.bottom)) };
+  }, sel);
+  const ask = async (text) => {
+    if (!(await panelOpen())) {
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+    }
+    await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+    await page.locator(".agent-input input").fill(text);
+    await page.locator(".agent-input button").click();
   };
   const press = async (label) => {
     await optionsOk();
@@ -176,6 +196,22 @@ async function main() {
       await page.locator(".agent-char").click();
       await page.locator(".agent-panel.open").waitFor();
       expect((await title()) === "12/16 遅番に欠員 1名", `先頭のカード: ${await title()}`);
+    });
+
+    await check("16. 欠員のカードの「自分で操作する」で、シフト画面の［候補者に連絡］が光り、やめると隅へ戻ってカードは残る", async () => {
+      await page.locator(".agent-options button", { hasText: "自分で操作する" }).click();
+      await page.waitForFunction(() => !document.querySelector(".agent-panel.open"));
+      await page.waitForFunction(() => location.hash === "#shifts", null, { timeout: 6000 });
+      await page.locator(".agent-spot").waitFor({ state: "visible", timeout: 6000 });
+      const spot = await rectOf(".agent-spot");
+      const btn = await rectOf('#view button[data-act="contact_shift_candidates"]');
+      expect(btn && spot.left < btn.right && btn.left < spot.right && spot.top < btn.bottom && btn.top < spot.bottom, `枠 ${JSON.stringify(spot)} とボタン ${JSON.stringify(btn)} が重ならない`);
+      expect((await guideSay()).includes("候補者に連絡"), `吹き出し: ${await guideSay()}`);
+      await page.locator(".agent-guide-stop").click();
+      await page.locator(".agent-spot").waitFor({ state: "hidden", timeout: 3000 });
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      expect((await title()) === "12/16 遅番に欠員 1名", `残ったカード: ${await title()}`);
     });
 
     await check("14. 同じ欠勤連絡がもう一度届いても、カードは増えない", async () => {
@@ -344,6 +380,69 @@ async function main() {
       await page.locator(".agent-panel.open").waitFor();
       expect((await log()).includes("確認 54"), "再読み込みでログが戻らない");
       expect((await page.evaluate(() => sessionStorage.getItem("mimo:log:shiftnote:other:u9"))) === null, "前の利用者のログが残っている");
+    });
+
+    await check("17. 質問から案内が始まり、光った［承認］を押すと次へ、［次へ］で「できました」と隅へ戻る。スクロールしても枠がついてくる", async () => {
+      await page.evaluate(() => (document.body.style.paddingBottom = "1500px")); // スクロールできる長さにする
+      await ask("打刻修正はどうやって承認しますか？");
+      await page.waitForFunction(() => location.hash === "#attendance", null, { timeout: 10000 });
+      await waitSay("承認したい行の［承認］を押します");
+      expect(!(await panelOpen()), "案内の間もパネルが開いている");
+      const follows = async (what) => {
+        await sleep(300);
+        const spot = await rectOf(".agent-spot");
+        const btns = await rectOf('#view button[data-act="approve_time_corrections"]');
+        const off = Math.max(...["left", "top", "right", "bottom"].map((k) => Math.abs(spot[k] - btns[k])));
+        expect(off <= 2, `${what}の後の枠のずれ ${off}px: ${JSON.stringify(spot)} / ${JSON.stringify(btns)}`);
+      };
+      const y0 = await page.evaluate(() => scrollY);
+      await page.evaluate(() => window.scrollBy(0, 40));
+      expect((await page.evaluate(() => scrollY)) !== y0, "スクロールしていない");
+      await follows("スクロール");
+      await page.setViewportSize({ width: 1100, height: 700 });
+      await follows("窓の大きさの変更");
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const approved = () => page.locator("#view .tag.approved").count();
+      const before = await approved();
+      await page.locator('#view button[data-act="approve_time_corrections"]').first().click();
+      await waitSay("状態が「承認済み」になれば完了です");
+      await page.waitForFunction((n) => document.querySelectorAll("#view .tag.approved").length > n, before, { timeout: 5000 });
+      await page.locator(".agent-guide-next").click();
+      await waitSay("できました", 3000);
+      await page.locator(".agent-spot").waitFor({ state: "hidden", timeout: 5000 });
+      await page.waitForFunction(() => {
+        const r = document.querySelector(".agent-char").getBoundingClientRect();
+        return r.right > innerWidth - 120 && r.bottom > innerHeight - 120;
+      }, null, { timeout: 5000 });
+      expect((await log()).includes("承認したい行の［承認］を押します"), "案内の一言がログにない");
+      await page.evaluate(() => (document.body.style.paddingBottom = ""));
+    });
+
+    await check("18. 案内の途中で別の画面へ移ると一時停止し、［続ける］で戻る", async () => {
+      await ask("日報のリマインドを送りたい");
+      await page.waitForFunction(() => location.hash === "#reports", null, { timeout: 10000 });
+      await page.locator(".agent-spot").waitFor({ state: "visible", timeout: 6000 });
+      await page.locator('.sidebar nav a[data-page="employees"]').click();
+      await waitSay("画面が移りました。案内を続けますか？", 3000);
+      expect(!(await spotShown()), "一時停止中も枠が出ている");
+      await page.locator(".agent-guide-resume").click();
+      await page.waitForFunction(() => location.hash === "#reports", null, { timeout: 6000 });
+      await page.locator(".agent-spot").waitFor({ state: "visible", timeout: 6000 });
+      await page.locator(".agent-guide-stop").click();
+      await page.locator(".agent-spot").waitFor({ state: "hidden", timeout: 3000 });
+    });
+
+    await check("20. 場所が見つからないと文だけを出し、手順の id と番号だけを知らせる", async () => {
+      const before = misses.length;
+      await ask("架空の機能を試したい");
+      await waitSay("この画面では場所を示せませんでした", 8000);
+      await sleep(500);
+      const sent = misses.slice(before);
+      expect(sent.length === 1, `知らせが ${sent.length} 回`);
+      expect(JSON.stringify(JSON.parse(sent[0])) === '{"guide_id":"missing_place","step":0}', `知らせの中身: ${sent[0]}`);
+      expect(!(await spotShown()), "見つからないのに枠が出ている");
+      await page.locator(".agent-guide-stop").click();
+      await page.locator(".agent-guide").waitFor({ state: "hidden", timeout: 3000 });
     });
 
     await check("19. 管理画面で手順の一覧を見て、一言を直して使わないにでき、開き直しても残る", async () => {

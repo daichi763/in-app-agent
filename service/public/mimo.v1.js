@@ -193,7 +193,7 @@
   // ---------- 状態 ----------
   const ui = buildDom();
   if (cfg.accent) ui.layer.style.setProperty("--agent-accent", cfg.accent);
-  let mode = "home"; // home | active
+  let mode = "home"; // home | active | guide
   let busy = false;
   let queue = []; // 未処理の提案カード
   let batch = { total: 0, done: 0 };
@@ -347,7 +347,7 @@
     ui.peek.style.right = `${MARGIN + SIZE + 10}px`;
     ui.peek.style.bottom = `${MARGIN + 16}px`;
   }
-  addEventListener("resize", () => place(mode === "active" ? activePos() : homePos(), false));
+  addEventListener("resize", () => (mode === "guide" ? reflow() : place(mode === "active" ? activePos() : homePos(), false)));
 
   function activate() {
     clearTimeout(closeTimer);
@@ -559,6 +559,13 @@
       return;
     }
 
+    if (res.kind === "guide") {
+      // 「自分で操作する」: データは変えない。カードは残し、押してすぐ付き添いを始める。
+      enable();
+      if (res.ok) runGuide(res.guide);
+      else addMsg(res.message, "notice");
+      return;
+    }
     if (res.kind === "navigate") {
       signal("mimo:navigate-request", { page: res.page });
       addMsg(`${pageName()}画面を開きました。確認できたら、こちらで続きを選んでください。`);
@@ -614,6 +621,7 @@
       showTyping();
     }
     let peekText = "";
+    let guideToRun = null; // 届いた案内は、このきっかけが終わってから始める
 
     try {
       const res = await api("/v1/turn", { trigger, view: currentView() });
@@ -646,6 +654,7 @@
         }
         if (e.type === "notice" || e.type === "error") addMsg(e.text, "notice");
         if (e.type === "budget") budgetNotice(e.level, e.upgradeUrl);
+        if (e.type === "guide") guideToRun = e.guide;
       });
     } catch {
       addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
@@ -662,11 +671,13 @@
       // 片付いたら隅へ戻る
       if (mode === "active" && !queue.length && trigger.kind !== "user_message") scheduleClose(trigger.kind === "action_result" ? 3500 : 6000);
       if (mode === "home" && peekText) setTimeout(hidePeek, 7000);
+      if (guideToRun) runGuide(guideToRun);
     }
   }
 
   function notifyEvent(text) {
-    if (busy) return void setTimeout(() => notifyEvent(text), 1500);
+    // 付き添いの途中は割り込まない（終わってから知らせる）
+    if (busy || mode === "guide") return void setTimeout(() => notifyEvent(text), 1500);
     turn({ kind: "external_event", text }, { quietUnlessContent: true });
   }
 
@@ -701,12 +712,252 @@
     closeTimer = setTimeout(goHome, 1300); // この間にキャラクターを押せば取り消される
   }
 
+  // ---------- 画面の案内 ----------
+  // 手順ごとに AI は呼ばない。画面を移し、場所を見つけて光らせ、押されたら（または［次へ］で）次へ進む。
+  // run は1回の案内。step が変わる・一時停止する・終わるたびに run.seq を進め、待っている途中の古い処理を止める。
+  let guide = null; // { g, i, seq, els, asked, paused, advancing, done, logged, missed }
+  let watchTimer = null;
+  const GUIDE_TEXT = {
+    missing: "この画面では場所を示せませんでした",
+    moved: "画面が移りました。案内を続けますか？",
+    done: "できました",
+  };
+
+  // サービスの pathCovers と同じ決まり（# で始まる場所は hash と比べる）。場所がなければ画面の名前で比べる。
+  function onStepPage(step) {
+    const p = step.page;
+    if (!p.path) return pageName() === p.name;
+    const address = currentView().path;
+    const hashAt = address.indexOf("#");
+    const target = p.path.startsWith("#") ? (hashAt < 0 ? "" : address.slice(hashAt)) : hashAt < 0 ? address : address.slice(0, hashAt);
+    const base = p.path.replace(/\/$/, "");
+    return target === base || target.startsWith(base + "/");
+  }
+
+  function runGuide(g) {
+    if (!g || !Array.isArray(g.steps) || !g.steps.length) return;
+    endGuide(false);
+    clearTimeout(closeTimer);
+    leaving = false;
+    hidePeek();
+    ui.panel.classList.remove("open");
+    mode = "guide";
+    updateBadge();
+    guide = { g, i: 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false, logged: new Set(), missed: new Set() };
+    watchTimer = setInterval(watchPage, 500);
+    showStep();
+  }
+
+  async function showStep() {
+    const run = guide;
+    if (!run) return;
+    const seq = ++run.seq;
+    const alive = () => guide === run && run.seq === seq;
+    const step = run.g.steps[run.i];
+    run.els = [];
+    run.advancing = false;
+    ui.spot.hidden = true;
+    if (!run.logged.has(run.i)) {
+      run.logged.add(run.i);
+      addMsg(step.say, "guide");
+    }
+    // 2. 手順の画面へ（違えばアプリに頼み、最大 5 秒待つ）
+    if (!onStepPage(step)) {
+      run.asked = true;
+      signal("mimo:navigate-request", { page: step.page.id });
+      const until = Date.now() + 5000;
+      while (!onStepPage(step) && Date.now() < until) {
+        await sleep(100);
+        if (!alive()) return;
+      }
+    }
+    if (onStepPage(step)) run.asked = false; // 移れなかったときは一時停止にせず、見つからなかったとして扱う
+    // 3. 場所を 200ms ごとに、最大 4 秒探す
+    const until = Date.now() + 4000;
+    let els = [];
+    for (;;) {
+      els = locateTarget(step.target);
+      if (els.length || Date.now() >= until) break;
+      await sleep(200);
+      if (!alive()) return;
+    }
+    if (!alive()) return;
+    if (!els.length) return notFound(run, step);
+    run.els = els;
+    els[0].scrollIntoView({ block: "center" });
+    reflow(true);
+    mascot.once("point");
+    const last = run.i === run.g.steps.length - 1;
+    say(step.say, { next: run.g.point || step.advance === "next", close: run.g.point && last });
+  }
+
+  function notFound(run, step) {
+    run.els = [];
+    ui.spot.hidden = true;
+    say(`${step.say}\n${GUIDE_TEXT.missing}`, { next: true, close: run.g.point });
+    // 送るのは手順の id と番号だけ。指すだけの案内は手順ではないので送らない。
+    if (!run.g.point && !run.missed.has(run.i)) {
+      run.missed.add(run.i);
+      api("/v1/guide-miss", { guide_id: run.g.id, step: run.i }).catch(() => {});
+    }
+  }
+
+  function nextStep() {
+    const run = guide;
+    if (!run || run.done) return;
+    if (run.g.point) return endGuide(true);
+    if (run.i + 1 >= run.g.steps.length) return finishGuide(run);
+    run.i++;
+    showStep();
+  }
+
+  function finishGuide(run) {
+    run.done = true;
+    run.seq++;
+    run.els = [];
+    ui.spot.hidden = true;
+    say(GUIDE_TEXT.done, {});
+    mascot.once("success");
+    setTimeout(() => guide === run && endGuide(true), 1500);
+  }
+
+  function pauseGuide() {
+    const run = guide;
+    run.paused = true;
+    run.seq++;
+    run.els = [];
+    ui.spot.hidden = true;
+    say(GUIDE_TEXT.moved, { resume: true });
+  }
+
+  /** Ends the guide. home: go back to the corner (false when something else takes over, such as the panel). */
+  function endGuide(home = true) {
+    if (!guide) return;
+    guide.seq++;
+    guide = null;
+    clearInterval(watchTimer);
+    ui.spot.hidden = true;
+    ui.guide.hidden = true;
+    if (home) goHome();
+    else mode = "home";
+  }
+
+  // 7. 500ms ごと: ミモが頼んだのでないのに画面が違えば一時停止。場所が描き直されていたら合わせ直す。
+  function watchPage() {
+    const run = guide;
+    if (!run || run.paused || run.asked || run.advancing || run.done) return;
+    if (!onStepPage(run.g.steps[run.i])) return pauseGuide();
+    if (run.els.some((el) => !el.isConnected)) reflow();
+  }
+
+  // 4. 光らせた場所（範囲ならそのどれか）が押されたら 300ms 後に次へ。押す操作はそのままアプリに届く。
+  document.addEventListener(
+    "click",
+    (e) => {
+      const run = guide;
+      if (!run || run.paused || run.advancing || run.done || !run.els.length) return;
+      if (run.g.steps[run.i].advance !== "click" || !run.els.some((el) => el.contains(e.target))) return;
+      run.advancing = true;
+      const at = run.i;
+      setTimeout(() => guide === run && run.i === at && !run.paused && nextStep(), 300);
+    },
+    true,
+  );
+
+  function say(text, { next = false, close = false, resume = false }) {
+    ui.guideSay.textContent = text;
+    ui.guideNext.textContent = close ? "閉じる" : "次へ";
+    ui.guideNext.hidden = !next;
+    ui.guideResume.hidden = !resume;
+    ui.guide.hidden = false;
+    placeBubble(ui.spot.hidden ? null : spotBox());
+  }
+
+  // ---- 位置: 枠・キャラクター・吹き出し ----
+  const fits = (r) => r.x >= 8 && r.y >= 8 && r.x + r.w <= innerWidth - 8 && r.y + r.h <= innerHeight - 8;
+  const overlaps = (a, b) => !!b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const CONTROLS = "a[href], button, input, select, textarea, [role=button], [role=link]";
+  // キャラクターで、画面のボタンや入力欄をふさがない
+  const coversControl = (r) =>
+    [4, r.w / 2, r.w - 4].some((dx) =>
+      [4, r.h / 2, r.h - 4].some((dy) => document.elementsFromPoint(r.x + dx, r.y + dy).some((el) => !el.closest(".agent-layer") && el.closest(CONTROLS))),
+    );
+  function spotBox() {
+    const r = ui.spot.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }
+  function union(els) {
+    const rs = els.map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
+    if (!rs.length) return null;
+    const x = Math.min(...rs.map((r) => r.left));
+    const y = Math.min(...rs.map((r) => r.top));
+    return { x, y, w: Math.max(...rs.map((r) => r.right)) - x, h: Math.max(...rs.map((r) => r.bottom)) - y };
+  }
+  /** Puts the frame on the place, the character beside it and the bubble beside the character. */
+  function reflow(move = false) {
+    const run = guide;
+    if (!run) return;
+    if (run.els.length && run.els.some((el) => !el.isConnected)) run.els = locateTarget(run.g.steps[run.i].target); // アプリが描き直した
+    const box = run.els.length ? union(run.els) : null;
+    if (box) {
+      Object.assign(ui.spot.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+      ui.spot.hidden = false;
+      const cy = box.y + box.h / 2 - SIZE / 2;
+      const sides = [{ x: box.x + box.w + 12, y: cy }, { x: box.x - 12 - SIZE, y: cy }];
+      const ends = [{ x: box.x + box.w - SIZE, y: box.y + box.h + 12 }, { x: box.x + box.w - SIZE, y: box.y - 12 - SIZE }];
+      // 横に広い場所（表など）は上下、それ以外は左右に寄りそう
+      const spots = (box.w > 300 ? [...ends, ...sides] : [...sides, ...ends]).map((p) => ({ ...p, w: SIZE, h: SIZE }));
+      const ok = spots.filter(fits);
+      const c = ok.find((r) => !coversControl(r)) ?? ok[0] ?? { x: Math.min(spots[0].x, innerWidth - SIZE - 8), y: Math.max(8, Math.min(cy, innerHeight - SIZE - 8)) };
+      place({ x: Math.round(c.x), y: Math.round(c.y) }, move && !reduceMotion);
+    } else ui.spot.hidden = true;
+    if (!ui.guide.hidden) placeBubble(box);
+  }
+  function placeBubble(box) {
+    const w = ui.guide.offsetWidth;
+    const h = ui.guide.offsetHeight;
+    const c = { x: pos.x, y: pos.y, w: SIZE, h: SIZE };
+    const clampY = (y) => Math.max(8, Math.min(y, innerHeight - h - 8));
+    const left = { x: c.x - 10 - w, y: clampY(c.y) };
+    const right = { x: c.x + SIZE + 10, y: clampY(c.y) };
+    const sides = box && c.x + SIZE / 2 > box.x + box.w / 2 ? [right, left] : [left, right];
+    const near = [...sides, { x: c.x + SIZE - w, y: c.y + SIZE + 10 }, { x: c.x + SIZE - w, y: c.y - 10 - h }];
+    const byBox = box ? [{ x: box.x + box.w - w, y: box.y + box.h + 12 }, { x: box.x + box.w - w, y: box.y - 12 - h }] : [];
+    const all = [...near, ...byBox].map((p) => ({ ...p, w, h }));
+    const free = all.filter((r) => fits(r) && !overlaps(r, box) && !overlaps(r, c));
+    const b = free.find((r) => !coversControl(r)) ?? free[0] ?? { ...left, x: Math.max(8, left.x) };
+    ui.guide.style.left = `${Math.round(b.x)}px`;
+    ui.guide.style.top = `${Math.round(b.y)}px`;
+  }
+  // 9. スクロール・窓の大きさが変わったら、次の描画でまとめて合わせ直す
+  let frame = 0;
+  addEventListener(
+    "scroll",
+    () => {
+      if (mode !== "guide" || frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        reflow();
+      });
+    },
+    { capture: true, passive: true },
+  );
+
   // ---------- 入力 ----------
   ui.later.addEventListener("click", later);
   addEventListener("keydown", (e) => {
     if (e.key === "Escape" && mode === "active") later();
+    else if (e.key === "Escape" && mode === "guide") endGuide(true);
+  });
+  ui.guideNext.addEventListener("click", nextStep);
+  ui.guideStop.addEventListener("click", () => endGuide(true));
+  ui.guideResume.addEventListener("click", () => {
+    if (!guide) return;
+    guide.paused = false;
+    showStep(); // 手順の画面へ戻るところからやり直す
   });
   const resume = async () => {
+    if (mode === "guide") endGuide(false); // 案内の途中にキャラクターを押したら、案内をやめてパネルを開く
     snoozedUntil = 0;
     mascot.wake();
     if (mode === "active") return void activate(); // 「後で」で戻る途中なら取り消す
@@ -779,12 +1030,21 @@
           <button type="submit">送信</button>
         </form>
       </div>
+      <div class="agent-spot" hidden></div>
       <div class="agent-peek" role="status"></div>
       <button class="agent-char" type="button" aria-label="アシスタントを開く">
         <img class="agent-still" alt="" src="${CHAR}/still.png" />
         <span class="agent-anim" aria-hidden="true"></span>
         <span class="agent-badge"></span>
-      </button>`;
+      </button>
+      <div class="agent-guide" role="status" hidden>
+        <div class="agent-guide-say"></div>
+        <div class="agent-guide-actions">
+          <button class="agent-guide-resume" type="button" hidden>続ける</button>
+          <button class="agent-guide-next" type="button" hidden>次へ</button>
+          <button class="agent-guide-stop" type="button">やめる</button>
+        </div>
+      </div>`;
     document.body.append(layer);
     const $ = (s) => layer.querySelector(s);
     return {
@@ -792,6 +1052,8 @@
       progress: $(".agent-progress"), mode: $(".agent-mode"), later: $(".agent-later"),
       form: $(".agent-input"), input: $(".agent-input input"), send: $(".agent-input button"),
       peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"), anim: $(".agent-anim"),
+      spot: $(".agent-spot"), guide: $(".agent-guide"), guideSay: $(".agent-guide-say"),
+      guideNext: $(".agent-guide-next"), guideStop: $(".agent-guide-stop"), guideResume: $(".agent-guide-resume"),
     };
   }
 })();
