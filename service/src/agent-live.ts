@@ -199,7 +199,8 @@ export async function runLiveTurn(ctx: {
       if (u.name === "propose_actions") {
         const v = validateProposals(u.input, m);
         if (!v.ok) return result(v.errors.join("\n"), true);
-        const { cards, skipped } = registerProposals(session.store, v.proposals, ctx.now());
+        // What the user asks for themselves may bring back a card they closed earlier in this login.
+        const { cards, skipped } = registerProposals(session.store, v.proposals, ctx.now(), { allowClosed: trigger.kind === "user_message" });
         const dup = skipped.join("、");
         if (!cards.length) return result(`（${dup}）はすでに出ています。重ねて出さないでください。`);
         shownTitles.push(...cards.map((c) => c.title));

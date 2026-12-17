@@ -327,16 +327,22 @@ async function main() {
       const inView = await page.locator(".agent-input input").boundingBox();
       expect(inView && inView.y + inView.height <= 800, "入力欄が画面の外");
       await page.locator(".agent-log").evaluate((el) => (el.scrollTop = 0));
+      const firstMsg = () => page.locator(".agent-msg").first().textContent();
+      const reading = await firstMsg();
       await page.locator('[data-sim="new_correction"]').click(); // 新しい申請は必ず新しい項目になる（残業はここまでに処理済み）
       await page.locator(".agent-newer").waitFor({ state: "visible", timeout: 15000 });
       expect((await page.locator(".agent-log").evaluate((el) => el.scrollTop)) < 5, "読んでいる位置が動いた");
+      expect((await firstMsg()) === reading, "読んでいる途中で古い発言が消えた");
       await page.locator(".agent-newer").click();
       await page.locator(".agent-newer").waitFor({ state: "hidden" });
       expect(await page.locator(".agent-log").evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 40), "一番下へ行かない");
+      // 共有の端末で前の利用者のログがタブに残っていても、次の読み込みで消える
+      await page.evaluate(() => sessionStorage.setItem("mimo:log:shiftnote:other:u9", JSON.stringify([["", "前の人の発言"]])));
       await page.reload();
       await page.locator(".agent-char").click();
       await page.locator(".agent-panel.open").waitFor();
       expect((await log()).includes("確認 54"), "再読み込みでログが戻らない");
+      expect((await page.evaluate(() => sessionStorage.getItem("mimo:log:shiftnote:other:u9"))) === null, "前の利用者のログが残っている");
     });
 
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);

@@ -118,5 +118,6 @@ it("tells the AI to fill source_id, not to repeat itself, and to speak only of n
   expect(s).toContain("source_id");
   expect(s).toContain("同じあいさつや説明を繰り返さない");
   expect(s).toContain("新しく増えたことだけ");
+  expect(s).toContain("言い回しを変えても重ねて出さない");
   expect(s).not.toContain("「未処理の提案」に挙がっているものと同じ内容は、重ねて提示しない。");
 });

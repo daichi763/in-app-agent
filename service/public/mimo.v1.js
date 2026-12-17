@@ -269,7 +269,13 @@
   // ログは直近 LOG_MAX 件。上へさかのぼって読んでいる間は下へ戻さず、「新しい発言」の印を出す。
   const LOG_MAX = 100;
   const atBottom = () => ui.log.scrollHeight - ui.log.scrollTop - ui.log.clientHeight < 40;
+  // 古い発言は、一番下にいるときだけ外す（上を読んでいる間に読んでいるものを消さない）
+  function trim() {
+    const msgs = ui.log.querySelectorAll(".agent-msg");
+    for (let i = 0; i < msgs.length - LOG_MAX; i++) msgs[i].remove();
+  }
   function toBottom() {
+    trim();
     ui.log.scrollTop = ui.log.scrollHeight;
     ui.newer.hidden = true;
   }
@@ -283,11 +289,7 @@
     const el = document.createElement("div");
     el.className = `agent-msg ${cls}`;
     el.textContent = text;
-    grow(() => {
-      ui.log.append(el);
-      const msgs = ui.log.querySelectorAll(".agent-msg");
-      for (let i = 0; i < msgs.length - LOG_MAX; i++) msgs[i].remove();
-    }, cls === "user");
+    grow(() => ui.log.append(el), cls === "user");
     saveLog();
     return el;
   }
@@ -304,6 +306,11 @@
   }
   function restoreLog() {
     try {
+      // 共有の端末で、前の利用者のログをこのタブに残さない
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k?.startsWith("mimo:log:") && k !== logKey()) sessionStorage.removeItem(k);
+      }
       const rows = JSON.parse(sessionStorage.getItem(logKey()) || "[]");
       for (const [cls, text] of rows.slice(-LOG_MAX)) {
         const el = document.createElement("div");
@@ -592,7 +599,9 @@
   ui.char.addEventListener("click", resume);
   ui.newer.addEventListener("click", toBottom);
   ui.log.addEventListener("scroll", () => {
-    if (atBottom()) ui.newer.hidden = true;
+    if (!atBottom()) return;
+    ui.newer.hidden = true;
+    if (ui.log.querySelectorAll(".agent-msg").length > LOG_MAX) toBottom();
   }, { passive: true });
   ui.peek.addEventListener("click", resume);
   ui.form.addEventListener("submit", (e) => {

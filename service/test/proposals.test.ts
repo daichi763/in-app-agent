@@ -126,3 +126,13 @@ describe("duplicates", () => {
     expect(validateProposals({ proposals: [{ ...aiShape, source_id: 3 }] }, M).ok).toBe(false);
   });
 });
+
+it("a user's own request may bring back a card closed in this login (allowClosed), but never a second open one", () => {
+  const store: ProposalStore = { seq: 0, proposals: new Map(), logins: 1 };
+  const base = { ...okList[0], kind: "k1" };
+  registerProposals(store, [base], 1);
+  Object.assign(store.proposals.get("p1")!, { status: "dismissed", closedAtLogin: 1 });
+  expect(registerProposals(store, [base], 2).cards).toEqual([]);
+  expect(registerProposals(store, [base], 3, { allowClosed: true }).cards).toHaveLength(1);
+  expect(registerProposals(store, [base], 4, { allowClosed: true }).cards).toEqual([]);
+});

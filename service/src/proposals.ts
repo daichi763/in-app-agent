@@ -97,15 +97,21 @@ export function validateProposals(input: unknown, m: Manifest): { ok: true; prop
 /**
  * Adds cards, skipping duplicates: an item (source_id) that is open, or was closed since the last
  * login; without a source_id, a title that is open. Returns the new cards and the skipped titles.
+ * allowClosed: the user asked for it themselves, so an item closed in this login may come back.
  */
-export function registerProposals(store: ProposalStore, list: ProposalInput[], now: number): { cards: ClientProposal[]; skipped: string[] } {
+export function registerProposals(
+  store: ProposalStore,
+  list: ProposalInput[],
+  now: number,
+  opts: { allowClosed?: boolean } = {},
+): { cards: ClientProposal[]; skipped: string[] } {
   const cards: ClientProposal[] = [];
   const skipped: string[] = [];
   const login = store.logins ?? 0;
   const shown = (p: ProposalInput) =>
     [...store.proposals.values()].some((c) =>
       p.kind !== undefined
-        ? c.kind === p.kind && (c.status === "open" || (c.closedAtLogin ?? 0) === login)
+        ? c.kind === p.kind && (c.status === "open" || (!opts.allowClosed && (c.closedAtLogin ?? 0) === login))
         : c.status === "open" && c.title === p.title,
     );
   for (const p of list) {
