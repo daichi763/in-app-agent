@@ -39,3 +39,15 @@ select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line
 #guide-steps { padding-left: 20px; }
 #guide-steps li { margin: 10px 0; }
 #guide-steps .where { color: var(--muted); font-size: 13px; }
+#learn label, #learn details { display: block; margin-top: 10px; font-size: 13px; }
+#learn input[type="url"], #learn input[type="text"], #learn input[type="number"], #learn select { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+#learn summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.creds { margin: 14px 0 0; font-size: 14px; }
+.runs { margin-top: 12px; font-size: 13px; }
+.runs td:last-child, .runs th:last-child { text-align: right; }
+.runs .failed { color: #b42318; }
+.note { color: var(--warn); background: #fdf1e3; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.shot { position: relative; margin-top: 6px; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.shot img { display: block; width: 100%; height: auto; }
+.guide-box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(15, 20, 35, .25); pointer-events: none; }

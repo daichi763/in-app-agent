@@ -1,4 +1,4 @@
-// ミモの管理画面。サービスの /v1/admin/ai と /v1/admin/guides を、管理用のトークンで読み書きする。
+// ミモの管理画面。サービスの /v1/admin/ai・/v1/admin/learn・/v1/admin/guides を、管理用のトークンで読み書きする。
 (() => {
   const $ = (s) => document.querySelector(s);
   const TOKEN_KEY = "mimo-admin-token";
@@ -20,7 +20,7 @@
     });
     if (res.status === 401) throw new Error("トークンが違います。");
     if (res.status === 404) throw new Error("管理画面が有効になっていません（サービスに ADMIN_TOKEN を設定してください）。");
-    if (res.status === 400) throw new Error((await res.json().catch(() => null))?.error || "保存できない組み合わせです。");
+    if (res.status === 400 || res.status === 409) throw new Error((await res.json().catch(() => null))?.error || "保存できない組み合わせです。");
     if (!res.ok) throw new Error(`読み込めませんでした（${res.status}）。`);
     return res.json();
   }
@@ -119,7 +119,8 @@
         const first = document.createElement("td");
         first.append(open);
         const st = statusOf(g);
-        tr.append(first, cell(st.text, st.cls), cell(`${g.steps}`), cell(g.verified_version || "—"), cell(`${g.misses} 回`));
+        const learned = g.learned_version ? `${g.learned_version}${g.learned_at ? `（${new Date(g.learned_at).toLocaleDateString("ja-JP")}）` : ""}` : "—";
+        tr.append(first, cell(st.text, st.cls), cell(`${g.steps}`), cell(learned), cell(g.verified_version || "—"), cell(`${g.misses} 回`));
         return tr;
       }),
     );
@@ -134,6 +135,8 @@
   function renderGuide() {
     const st = statusOf(detail);
     $("#guide-detail-title").textContent = `${detail.title}（${st.text}）`;
+    $("#guide-note").textContent = detail.note || "";
+    $("#guide-note").hidden = !detail.note;
     $("#guide-title").value = detail.title;
     $("#guide-phrases").value = detail.phrases.join("\n");
     $("#guide-steps").replaceChildren(
@@ -149,12 +152,50 @@
         input.value = s.say;
         input.setAttribute("aria-label", "吹き出しの一言");
         li.append(where, input);
+        if (s.shot) li.append(shotFigure(s));
         return li;
       }),
     );
     $("#guide-use").disabled = detail.status === "approved";
     $("#guide-off").disabled = detail.status === "disabled";
     $("#guide-detail").hidden = false;
+  }
+
+  // 学習のときの画面写真に、その段の場所の枠を重ねる。写真はトークン付きで読む。
+  const shots = new Map(); // page → object URL
+  async function shotUrl(page) {
+    const key = `${guides.app}/${page}`;
+    if (!shots.has(key)) {
+      shots.set(
+        key,
+        (async () => {
+          const token = sessionStorage.getItem(TOKEN_KEY) || "";
+          const res = await fetch(`/v1/admin/learn/${encodeURIComponent(guides.app)}/shots/${encodeURIComponent(page)}`, { headers: { Authorization: `Bearer ${token}` } });
+          if (!res.ok) throw new Error(`shot ${res.status}`);
+          return URL.createObjectURL(await res.blob());
+        })(),
+      );
+    }
+    return shots.get(key);
+  }
+  function shotFigure(s) {
+    const fig = document.createElement("div");
+    fig.className = "shot";
+    const img = document.createElement("img");
+    img.alt = `${s.page} の画面（学習用アカウント）`;
+    img.width = s.shot.width;
+    img.height = s.shot.height;
+    fig.append(img);
+    const b = s.target && s.target.box;
+    if (b) {
+      const box = document.createElement("div");
+      box.className = "guide-box";
+      const pct = (v, of) => `${(v / of) * 100}%`;
+      Object.assign(box.style, { left: pct(b.x, s.shot.width), top: pct(b.y, s.shot.height), width: pct(b.w, s.shot.width), height: pct(b.h, s.shot.height) });
+      fig.append(box);
+    }
+    shotUrl(s.page).then((u) => (img.src = u), () => fig.remove());
+    return fig;
   }
 
   const guidePath = () => `/v1/admin/guides/${encodeURIComponent(guides.app)}/${encodeURIComponent(detail.id)}`;
@@ -180,7 +221,131 @@
 
   $("#guide-app").addEventListener("change", () => {
     closeGuide();
-    loadGuides($("#guide-app").value).catch((e) => say(e.message, "error"));
+    loadGuides($("#guide-app").value)
+      .then(() => loadLearn())
+      .catch((e) => say(e.message, "error"));
+  });
+
+  // ---------- 使い方の学習 ----------
+  const STAGE = { scan: "画面を見ています", draft: "下書きを作っています", check: "画面で確かめています", save: "保存しています" };
+  const TRIGGER = { manual: "手動", version: "版の変化" };
+  let learn = null;
+  let poll = null;
+
+  function resultOf(r) {
+    if (r.status === "queued") return "待っています";
+    if (r.status === "running") return `学習中（${STAGE[r.stage] || "準備中"}）`;
+    if (r.status === "failed") return `失敗: ${r.error || ""}`;
+    let s = null;
+    try {
+      s = JSON.parse(r.summary || "null");
+    } catch {}
+    if (!s) return "完了";
+    const parts = [];
+    if (s.kept) parts.push(`使い続け ${s.kept}`);
+    if (s.updated_places) parts.push(`場所を更新 ${s.updated_places}`);
+    if (s.broken) parts.push(`要確認 ${s.broken}`);
+    if (s.drafts) parts.push(`下書き ${s.drafts}`);
+    if (s.unverified) parts.push(`確かめられなかった下書き ${s.unverified}`);
+    return `完了${parts.length ? `（${parts.join("・")}）` : ""}`;
+  }
+
+  function renderLearn() {
+    const a = learn.account || {};
+    const f = a.login_fields || {};
+    $("#learn-app").textContent = `アプリ: ${learn.app}（下の「画面の案内」で選んだアプリ）`;
+    $("#learn-login-url").value = a.login_url || "";
+    $("#learn-tenant").value = a.tenant_id || "";
+    $("#learn-user").value = a.user_id || "";
+    $("#learn-cap").value = a.cap_yen ?? 3000;
+    $("#learn-token-path").value = a.token_path && a.token_path !== "/mimo/token" ? a.token_path : "";
+    $("#learn-field-user").value = f.user || "";
+    $("#learn-field-password").value = f.password || "";
+    $("#learn-field-submit").value = f.submit || "";
+    const label = (id) => learn.models.find((m) => m.id === id)?.label || id;
+    const sel = $("#learn-model");
+    const rec = document.createElement("option");
+    rec.value = "";
+    rec.textContent = `おすすめ（${label(learn.default_model)}）`;
+    sel.replaceChildren(
+      rec,
+      ...learn.models.map((m) => {
+        const o = document.createElement("option");
+        o.value = m.id;
+        o.textContent = m.label;
+        return o;
+      }),
+    );
+    sel.value = a.model || "";
+    const creds = $("#learn-creds");
+    creds.textContent = learn.credentials_set ? "設定済み" : `未設定（wrangler secret put ${learn.secret_name} で設定します）`;
+    creds.className = `key ${learn.credentials_set ? "set" : "unset"}`;
+    const active = learn.runs.find((r) => r.status === "queued" || r.status === "running");
+    $("#learn-start").disabled = Boolean(active);
+    $("#learn-status").textContent = active ? resultOf(active) : learn.stale ? `アプリの版が変わったため止まっている手順: ${learn.stale}件` : "";
+    $("#learn-month").textContent = `今月の学習の費用: ${Math.round(learn.month_cost_yen).toLocaleString()} 円（上限 ${(a.cap_yen ?? 3000).toLocaleString()} 円。上限に達すると自動の学び直しは止まります）`;
+    $("#learn-runs").replaceChildren(
+      ...(learn.runs.length ? learn.runs : [null]).map((r) => {
+        const tr = document.createElement("tr");
+        if (!r) {
+          tr.append(cell("まだ学習していません"));
+          return tr;
+        }
+        const res = cell(resultOf(r));
+        if (r.status === "failed") res.className = "failed";
+        tr.append(cell(new Date(r.created_at).toLocaleString("ja-JP")), cell(r.version || "—"), cell(TRIGGER[r.trigger] || r.trigger), res, cell(`${Math.round(r.cost_yen).toLocaleString()} 円`));
+        return tr;
+      }),
+    );
+    clearTimeout(poll);
+    if (active) poll = setTimeout(() => loadLearn(true).catch((e) => say(e.message, "error")), 3000);
+  }
+
+  async function loadLearn(polling = false) {
+    if (!guides || !guides.app) return;
+    const wasActive = learn && learn.runs.some((r) => r.status === "queued" || r.status === "running");
+    learn = await api("GET", undefined, `/v1/admin/learn?app=${encodeURIComponent(guides.app)}`);
+    renderLearn();
+    const nowActive = learn.runs.some((r) => r.status === "queued" || r.status === "running");
+    if (polling && wasActive && !nowActive) {
+      shots.clear();
+      await loadGuides(guides.app);
+      if (detail) await openGuide(detail.id);
+    }
+  }
+
+  $("#learn-save").addEventListener("click", async () => {
+    const fields = { user: $("#learn-field-user").value.trim(), password: $("#learn-field-password").value.trim(), submit: $("#learn-field-submit").value.trim() };
+    const body = {
+      login_url: $("#learn-login-url").value.trim(),
+      tenant_id: $("#learn-tenant").value.trim(),
+      user_id: $("#learn-user").value.trim(),
+      token_path: $("#learn-token-path").value.trim() || null,
+      login_fields: fields.user || fields.password || fields.submit ? fields : null,
+      model: $("#learn-model").value || null,
+      cap_yen: Number($("#learn-cap").value || 0),
+    };
+    $("#learn-save").disabled = true;
+    try {
+      await api("PUT", body, `/v1/admin/learn/${encodeURIComponent(guides.app)}/account`);
+      await loadLearn();
+      say("保存しました。", "ok");
+    } catch (e) {
+      say(e.message, "error");
+    } finally {
+      $("#learn-save").disabled = false;
+    }
+  });
+  $("#learn-start").addEventListener("click", async () => {
+    $("#learn-start").disabled = true;
+    try {
+      await api("POST", undefined, `/v1/admin/learn/${encodeURIComponent(guides.app)}/start`);
+      say("学習を始めました。数分かかります。", "ok");
+      await loadLearn();
+    } catch (e) {
+      say(e.message, "error");
+      $("#learn-start").disabled = false;
+    }
   });
   $("#guide-save").addEventListener("click", () =>
     patchGuide(
@@ -201,6 +366,7 @@
       say("");
       render();
       await loadGuides(guides?.app);
+      await loadLearn();
     } catch (e) {
       sessionStorage.removeItem(TOKEN_KEY);
       $("#settings").hidden = true;

@@ -5,13 +5,18 @@ import { sameBytes } from "./auth";
 import { monthRange } from "./budget";
 import type { Env } from "./contract";
 import { GUIDE_LIMITS, adminGuideDetail, adminGuideList, adminGuideUpdate, type GuidePatch } from "./guides";
-import { MODELS, PRESETS } from "./models";
+import { getApp } from "./apps";
+import { defaultLearnModel, LEARN_TEXT } from "./learn-run";
+import { getLearnAccount, getShot, kickLearner, learnCredentials, learnSecretName, listRuns, monthLearnCost, queueRun, saveLearnAccount, type LearnAccount } from "./learn-store";
+import { MODELS, PRESETS, modelInfo } from "./models";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const enc = new TextEncoder();
 
 /** Answers /v1/admin/* requests; null for any other path. */
-export async function handleAdmin(req: Request, env: Env, now: number): Promise<Response | null> {
+export type AdminDeps = { kick: (env: Env, appId: string) => Promise<void> };
+
+export async function handleAdmin(req: Request, env: Env, now: number, deps: AdminDeps = { kick: kickLearner }): Promise<Response | null> {
   const url = new URL(req.url);
   if (!url.pathname.startsWith("/v1/admin/")) return null;
   if (!env.ADMIN_TOKEN) return json({ error: "not_found" }, 404);
@@ -37,13 +42,116 @@ export async function handleAdmin(req: Request, env: Env, now: number): Promise<
       const r = await adminGuideUpdate(env, app, id, patch, now);
       if (r === "not_found") return json({ error: "not_found" }, 404);
       if (r === "bad_says") return json({ error: "says は手順の数と同じ数にしてください。" }, 400);
+      if (r === "unverified") return json({ error: "確かめられていない手順は使えません。" }, 400);
     } else if (req.method !== "GET") {
       return json({ error: "not_found" }, 404);
     }
     const d = await adminGuideDetail(env, app, id, now);
     return d ? json(d) : json({ error: "not_found" }, 404);
   }
+  if (url.pathname.startsWith("/v1/admin/learn")) return learnAdmin(req, url, env, now, deps);
   return json({ error: "not_found" }, 404);
+}
+
+// ---------- learning ----------
+
+async function learnAdmin(req: Request, url: URL, env: Env, now: number, deps: AdminDeps): Promise<Response> {
+  if (url.pathname === "/v1/admin/learn" && req.method === "GET") {
+    const apps = (await env.DB.prepare("SELECT app_id, manifest_version FROM apps ORDER BY app_id").all<{ app_id: string; manifest_version: string | null }>()).results;
+    const app = url.searchParams.get("app") ?? apps[0]?.app_id ?? null;
+    if (!app || !apps.some((a) => a.app_id === app)) return json({ error: "not_found" }, 404);
+    const current = apps.find((a) => a.app_id === app)!.manifest_version;
+    const stale = await env.DB.prepare("SELECT COUNT(*) AS n FROM guides WHERE app_id = ? AND status = 'approved' AND verified_version IS NOT ?")
+      .bind(app, current)
+      .first<{ n: number }>();
+    const provider = (await loadAiSettings(env)).provider;
+    return json({
+      app,
+      account: await getLearnAccount(env, app),
+      credentials_set: learnCredentials(env, app) !== null,
+      secret_name: learnSecretName(app),
+      models: MODELS.filter((m) => !m.short).map((m) => ({ id: m.id, provider: m.provider, label: m.label })),
+      default_model: defaultLearnModel(provider),
+      month_cost_yen: Math.round((await monthLearnCost(env, app, now)) * 100) / 100,
+      runs: await listRuns(env, app),
+      stale: stale?.n ?? 0,
+    });
+  }
+  const m = url.pathname.match(/^\/v1\/admin\/learn\/([^/]+)\/(account|start|shots\/([^/]+))$/);
+  if (!m) return json({ error: "not_found" }, 404);
+  const appId = decodeURIComponent(m[1]);
+  const app = await getApp(env, appId);
+  if (!app) return json({ error: "not_found" }, 404);
+
+  if (m[2] === "account" && req.method === "PUT") {
+    const a = parseLearnAccount(await req.json().catch(() => null), appId, app.base_url);
+    if ("error" in a) return json(a, 400);
+    await saveLearnAccount(env, a, now);
+    return json(await getLearnAccount(env, appId));
+  }
+  if (m[2] === "start" && req.method === "POST") {
+    if (!(await getLearnAccount(env, appId))) return json({ error: LEARN_TEXT.noAccount }, 400);
+    if (!learnCredentials(env, appId)) return json({ error: `ログイン情報（${learnSecretName(appId)}）が設定されていません。` }, 400);
+    const r = await queueRun(env, appId, "manual", null, now);
+    if ("error" in r) return r.error === "busy" ? json({ error: LEARN_TEXT.busy }, 409) : json({ error: LEARN_TEXT.noAccount }, 400);
+    await deps.kick(env, appId);
+    return json(r, 202);
+  }
+  if (m[3] && req.method === "GET") {
+    const shot = await getShot(env, appId, decodeURIComponent(m[3]));
+    if (!shot) return json({ error: "not_found" }, 404);
+    return new Response(shot.image, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store", "X-Shot-At": String(shot.at) } });
+  }
+  return json({ error: "not_found" }, 404);
+}
+
+const field = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
+
+/** The learning account as the admin entered it. The login page must be on the app's own address (the password goes there). */
+export function parseLearnAccount(b: unknown, appId: string, baseUrl: string): LearnAccount | { error: string } {
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return { error: "本文が読めません。" };
+  const x = b as Record<string, unknown>;
+  let login: URL;
+  try {
+    login = new URL(String(x.login_url));
+  } catch {
+    return { error: "ログイン画面の URL が読めません。" };
+  }
+  if (!/^https?:$/.test(login.protocol)) return { error: "ログイン画面の URL は http か https にしてください。" };
+  if (login.origin !== new URL(baseUrl).origin) return { error: "ログイン画面は、アプリと同じアドレスにしてください。" };
+  if (!field(x.tenant_id, 100) || !field(x.user_id, 100)) return { error: "会社と利用者の ID は1〜100文字にしてください。" };
+  const tokenPath = x.token_path === undefined || x.token_path === null || x.token_path === "" ? "/mimo/token" : x.token_path;
+  if (typeof tokenPath !== "string" || !tokenPath.startsWith("/") || tokenPath.length > 200) return { error: "通行証の受け口は / で始まる200文字までにしてください。" };
+  let fields: LearnAccount["login_fields"] = null;
+  if (x.login_fields !== undefined && x.login_fields !== null) {
+    const f = x.login_fields as Record<string, unknown>;
+    if (typeof f !== "object" || Array.isArray(f)) return { error: "ログイン画面の見つけ方が読めません。" };
+    fields = {};
+    for (const k of ["user", "password", "submit"] as const) {
+      if (f[k] === undefined || f[k] === null || f[k] === "") continue;
+      if (!field(f[k], 200)) return { error: "ログイン画面の見つけ方は、それぞれ200文字までの CSS にしてください。" };
+      fields[k] = (f[k] as string).trim();
+    }
+    if (!Object.keys(fields).length) fields = null;
+  }
+  let model: string | null = null;
+  if (x.model !== undefined && x.model !== null && x.model !== "") {
+    const info = typeof x.model === "string" ? modelInfo(x.model) : undefined;
+    if (!info || info.id !== x.model || info.short) return { error: "学習に使うモデルは、一覧の小さくないモデルから選んでください。" };
+    model = info.id;
+  }
+  const cap = x.cap_yen === undefined ? 3000 : x.cap_yen;
+  if (typeof cap !== "number" || !Number.isInteger(cap) || cap < 0 || cap > 1_000_000) return { error: "月の上限は 0〜1,000,000 円の整数にしてください。" };
+  return {
+    app_id: appId,
+    login_url: login.toString(),
+    tenant_id: (x.tenant_id as string).trim(),
+    user_id: (x.user_id as string).trim(),
+    token_path: tokenPath,
+    login_fields: fields,
+    model,
+    cap_yen: cap,
+  };
 }
 
 const text = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && [...v].length <= max;

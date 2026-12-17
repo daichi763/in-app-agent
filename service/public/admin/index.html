@@ -50,6 +50,44 @@
       <p class="hint" id="updated"></p>
     </section>
 
+    <section id="learn">
+      <h2>使い方の学習</h2>
+      <p class="hint">学習用アカウント（個人情報のない会社）でアプリを開き、画面を見て案内の手順を作ります。作った手順は「下書き」になり、「使う」を押すまで利用者には出ません。アプリの版が変わると、1回だけ自動で学び直します。</p>
+      <p class="hint" id="learn-app"></p>
+      <label for="learn-login-url">ログイン画面の URL</label>
+      <input id="learn-login-url" type="url" placeholder="https://app.example.com/login">
+      <div class="cols">
+        <div><label for="learn-tenant">会社の ID（tenant_id）</label><input id="learn-tenant" type="text"></div>
+        <div><label for="learn-user">利用者の ID（user_id）</label><input id="learn-user" type="text"></div>
+      </div>
+      <div class="cols">
+        <div><label for="learn-model">学習に使うモデル</label><select id="learn-model"></select></div>
+        <div><label for="learn-cap">月の上限（円）</label><input id="learn-cap" type="number" min="0" step="1"></div>
+      </div>
+      <details>
+        <summary>詳しい設定（うまくログインできないとき）</summary>
+        <label for="learn-token-path">通行証の受け口</label>
+        <input id="learn-token-path" type="text" placeholder="/mimo/token">
+        <label for="learn-field-user">ID の入力欄（CSS）</label>
+        <input id="learn-field-user" type="text" placeholder="例 #login-id">
+        <label for="learn-field-password">パスワードの入力欄（CSS）</label>
+        <input id="learn-field-password" type="text" placeholder="例 #password">
+        <label for="learn-field-submit">送信ボタン（CSS）</label>
+        <input id="learn-field-submit" type="text" placeholder="例 button.login">
+      </details>
+      <p class="creds">ログイン情報: <span id="learn-creds" class="key"></span></p>
+      <div class="row">
+        <button id="learn-save" type="button" class="secondary">保存</button>
+        <button id="learn-start" type="button">学習する</button>
+      </div>
+      <p id="learn-status" class="hint"></p>
+      <p id="learn-month" class="hint"></p>
+      <table class="runs">
+        <thead><tr><th>日時</th><th>版</th><th>きっかけ</th><th>結果</th><th>費用</th></tr></thead>
+        <tbody id="learn-runs"></tbody>
+      </table>
+    </section>
+
     <section id="guides">
       <h2>画面の案内</h2>
       <div class="row">
@@ -58,11 +96,12 @@
       </div>
       <p id="guide-stale" class="hint"></p>
       <table class="guides">
-        <thead><tr><th>題名</th><th>状態</th><th>手順</th><th>確かめた版</th><th>見つからなかった（30日）</th></tr></thead>
+        <thead><tr><th>題名</th><th>状態</th><th>手順</th><th>学習した版</th><th>確かめた版</th><th>見つからなかった（30日）</th></tr></thead>
         <tbody id="guide-list"></tbody>
       </table>
       <div id="guide-detail" hidden>
         <h3 id="guide-detail-title"></h3>
+        <p id="guide-note" class="note" hidden></p>
         <label for="guide-title">題名</label>
         <input id="guide-title" type="text" maxlength="40">
         <label for="guide-phrases">言い換え（1行に1つ、10個まで）</label>

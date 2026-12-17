@@ -26,6 +26,8 @@ export type LearnRun = {
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
+  /** The stage a running run is at (scan, draft, check, save). */
+  stage?: string | null;
 };
 
 type AccountRow = Omit<LearnAccount, "login_fields"> & { login_fields: string | null };
@@ -129,7 +131,8 @@ export async function onVersionChange(env: Env, appId: string, version: string):
 
 export async function listRuns(env: Env, appId: string, limit = 10): Promise<LearnRun[]> {
   const r = await env.DB.prepare(
-    `SELECT id, app_id, trigger, version, status, attempts, error, summary, cost_yen, created_at, started_at, finished_at
+    `SELECT id, app_id, trigger, version, status, attempts, error, summary, cost_yen, created_at, started_at, finished_at,
+       json_extract(state, '$.stage') AS stage
      FROM learn_runs WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
   )
     .bind(appId, limit)

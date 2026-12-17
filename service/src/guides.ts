@@ -40,6 +40,7 @@ export const EMPTY_GUIDES: GuideSet = { guides: [], targets: new Map() };
 export type GuideRow = {
   id: string; title: string; phrases: string; steps: string; pages: string; related_action: string | null; status: GuideStatus;
   learned_version: string | null; learned_at: number | null; verified_version: string | null; status_at: number; updated_at: number;
+  note?: string | null;
 };
 export type TargetRow = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: string };
 
@@ -223,11 +224,21 @@ export async function purgeMisses(env: Env, now: number): Promise<void> {
 export type AdminGuideRow = {
   id: string; title: string; status: GuideStatus; steps: number;
   learned_version: string | null; learned_at: number | null; verified_version: string | null; misses: number;
+  /** Why learning could not verify it, or what it replaced. */
+  note: string | null;
 };
 export type AdminGuideDetail = Omit<AdminGuideRow, "steps"> & {
   phrases: string[];
   related_action: string | null;
-  steps: { page: string; target: { id: string; label: string; description: string; kind: "one" | "scope" } | null; say: string; advance: "click" | "next"; misses: number }[];
+  steps: {
+    page: string;
+    target: { id: string; label: string; description: string; kind: "one" | "scope"; box: { x: number; y: number; w: number; h: number } | null } | null;
+    say: string;
+    advance: "click" | "next";
+    misses: number;
+    /** The latest learning screenshot of the step's page (served at /v1/admin/learn/<app>/shots/<page>). */
+    shot: { page: string; width: number; height: number } | null;
+  }[];
 };
 export type GuidePatch = { status?: "approved" | "disabled"; title?: string; phrases?: string[]; says?: string[] };
 
@@ -249,7 +260,7 @@ export async function adminGuideList(env: Env, appId: string | null, now: number
   const current = apps.find((a) => a.app_id === app)?.manifest_version ?? null;
   if (app === null) return { apps, app, current_version: null, stale: 0, guides: [] as AdminGuideRow[] };
   const rows = await env.DB.prepare(
-    `SELECT g.id, g.title, g.status, g.steps, g.learned_version, g.learned_at, g.verified_version,
+    `SELECT g.id, g.title, g.status, g.steps, g.learned_version, g.learned_at, g.verified_version, g.note,
        (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = g.app_id AND m.guide_id = g.id AND m.at >= ?2) AS misses
      FROM guides g WHERE g.app_id = ?1 ORDER BY g.id`,
   )
@@ -271,11 +282,21 @@ export async function adminGuideDetail(env: Env, appId: string, id: string, now:
     console.error(`[mimo] guide ${id}: unreadable row (${(e as Error).message})`);
     return null;
   }
-  const [targets, misses] = await env.DB.batch([
-    env.DB.prepare("SELECT id, page, label, description, kind, locator FROM guide_targets WHERE app_id = ?").bind(appId),
+  const [targets, misses, shots] = await env.DB.batch([
+    env.DB.prepare("SELECT id, page, label, description, kind, locator, box FROM guide_targets WHERE app_id = ?").bind(appId),
     env.DB.prepare("SELECT step, COUNT(*) AS n FROM guide_misses WHERE app_id = ? AND guide_id = ? AND at >= ? GROUP BY step").bind(appId, id, now - 30 * DAY_MS),
+    env.DB.prepare("SELECT page, width, height FROM learn_shots WHERE app_id = ?").bind(appId),
   ]);
-  const byId = new Map((targets.results as TargetRow[]).map((t) => [t.id, t]));
+  const byId = new Map((targets.results as (TargetRow & { box: string | null })[]).map((t) => [t.id, t]));
+  const shotOf = new Map((shots.results as { page: string; width: number; height: number }[]).map((x) => [x.page, x]));
+  const boxOf = (raw: string | null) => {
+    try {
+      const b = raw ? JSON.parse(raw) : null;
+      return b && [b.x, b.y, b.w, b.h].every((n) => typeof n === "number") ? { x: b.x, y: b.y, w: b.w, h: b.h } : null;
+    } catch {
+      return null;
+    }
+  };
   const perStep = new Map((misses.results as { step: number; n: number }[]).map((m) => [m.step, m.n]));
   return {
     id: g.id,
@@ -285,25 +306,35 @@ export async function adminGuideDetail(env: Env, appId: string, id: string, now:
     learned_at: g.learned_at ?? null,
     verified_version: g.verified_version ?? null,
     misses: [...perStep.values()].reduce((a, b) => a + b, 0),
+    note: r.note ?? null,
     phrases: g.phrases,
     related_action: g.related_action ?? null,
     steps: g.steps.map((s, i) => {
       const t = byId.get(s.target);
       return {
         page: s.page,
-        target: t ? { id: t.id, label: t.label, description: t.description, kind: t.kind } : null,
+        target: t ? { id: t.id, label: t.label, description: t.description, kind: t.kind, box: boxOf(t.box) } : null,
         say: s.say,
         advance: s.advance,
         misses: perStep.get(i) ?? 0,
+        shot: shotOf.get(s.page) ?? null,
       };
     }),
   };
 }
 
 /** Applies an admin's edit. Places and their order never change here (only by learning again). */
-export async function adminGuideUpdate(env: Env, appId: string, id: string, patch: GuidePatch, now: number): Promise<"ok" | "not_found" | "bad_says"> {
-  const r = await env.DB.prepare("SELECT steps FROM guides WHERE app_id = ? AND id = ?").bind(appId, id).first<{ steps: string }>();
+export async function adminGuideUpdate(
+  env: Env,
+  appId: string,
+  id: string,
+  patch: GuidePatch,
+  now: number,
+): Promise<"ok" | "not_found" | "bad_says" | "unverified"> {
+  const r = await env.DB.prepare("SELECT steps, verified_version FROM guides WHERE app_id = ? AND id = ?").bind(appId, id).first<{ steps: string; verified_version: string | null }>();
   if (!r) return "not_found";
+  // A guide nobody has seen work on the screens cannot be offered to users.
+  if (patch.status === "approved" && !r.verified_version) return "unverified";
   let steps: GuideStep[];
   try {
     steps = JSON.parse(r.steps);
