@@ -36,7 +36,7 @@
 
 /* --- パネル --- */
 .agent-panel {
-  position: absolute; width: 360px; max-height: calc(100vh - 120px);
+  position: absolute; width: 360px; max-height: min(calc(100vh - 120px), max(380px, 62vh));
   display: flex; flex-direction: column; pointer-events: auto;
   background: #fff; border: 1px solid #e3e6eb; border-radius: 14px;
   box-shadow: 0 14px 40px rgba(20, 30, 60, .14);
@@ -51,7 +51,16 @@
 .agent-later { border: 0; background: #f2f4f7; color: #4b5563; border-radius: 8px; padding: 4px 10px; font-size: 12px; }
 .agent-later:hover { background: #e8ebf0; }
 
-.agent-log { padding: 12px 14px 4px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 60px; }
+.agent-log { padding: 12px 14px 4px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 60px; }
+.agent-card-slot, .agent-input { flex: none; }
+/* 上を読んでいる間に届いた発言の印（ログの下の端に重ねる） */
+.agent-newer {
+  align-self: center; position: relative; z-index: 1; margin: -34px 0 6px; padding: 4px 12px;
+  border: 1px solid #dde1e7; border-radius: 999px; background: #fff; color: #374151; font-size: 12px;
+  box-shadow: 0 4px 12px rgba(20, 30, 60, .12); animation: agentCardIn .2s ease;
+}
+.agent-newer[hidden] { display: none; }
+.agent-newer:hover { background: #f5f7fa; }
 .agent-msg { font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; }
 .agent-msg.user { align-self: flex-end; max-width: 85%; background: #f1f4fa; border-radius: 12px 12px 4px 12px; padding: 7px 11px; }
 .agent-msg.result { font-size: 12.5px; color: #15803d; background: #f2fbf5; border-radius: 8px; padding: 6px 10px; }
@@ -84,6 +93,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .agent-char { transition: opacity .3s; }
+  .agent-newer { animation: none; }
 }
 .agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }
 .agent-card-detail { font-size: 12px; color: #4b5263; background: #f6f7f9; border-radius: 6px; padding: 5px 8px; margin: 6px 0 2px; }

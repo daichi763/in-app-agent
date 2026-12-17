@@ -266,13 +266,55 @@
   }
 
   // ---------- 表示 ----------
+  // ログは直近 LOG_MAX 件。上へさかのぼって読んでいる間は下へ戻さず、「新しい発言」の印を出す。
+  const LOG_MAX = 100;
+  const atBottom = () => ui.log.scrollHeight - ui.log.scrollTop - ui.log.clientHeight < 40;
+  function toBottom() {
+    ui.log.scrollTop = ui.log.scrollHeight;
+    ui.newer.hidden = true;
+  }
+  function grow(mutate, force = false) {
+    const bottom = atBottom();
+    mutate();
+    if (bottom || force) toBottom();
+    else ui.newer.hidden = false;
+  }
   function addMsg(text, cls = "") {
     const el = document.createElement("div");
     el.className = `agent-msg ${cls}`;
     el.textContent = text;
-    ui.log.append(el);
-    ui.log.scrollTop = ui.log.scrollHeight;
+    grow(() => {
+      ui.log.append(el);
+      const msgs = ui.log.querySelectorAll(".agent-msg");
+      for (let i = 0; i < msgs.length - LOG_MAX; i++) msgs[i].remove();
+    }, cls === "user");
+    saveLog();
     return el;
+  }
+
+  // 再読み込み（ページを移るたびに読み込み直すアプリ）でもログが消えないよう、このタブの中にだけ残す
+  const logKey = () => `mimo:log:${whoAmI()}`;
+  function saveLog() {
+    try {
+      const rows = [...ui.log.querySelectorAll(".agent-msg")].slice(-LOG_MAX).map((el) => [el.className.replace(/^agent-msg ?/, ""), el.textContent]);
+      sessionStorage.setItem(logKey(), JSON.stringify(rows));
+    } catch {
+      // 保存できなくても会話は続ける
+    }
+  }
+  function restoreLog() {
+    try {
+      const rows = JSON.parse(sessionStorage.getItem(logKey()) || "[]");
+      for (const [cls, text] of rows.slice(-LOG_MAX)) {
+        const el = document.createElement("div");
+        el.className = `agent-msg ${cls}`;
+        el.textContent = text;
+        ui.log.append(el);
+      }
+      toBottom();
+    } catch {
+      // 壊れた記録は使わない
+    }
   }
 
   function showTyping(label = "") {
@@ -281,8 +323,7 @@
     ui.typing.className = "agent-typing";
     ui.typing.innerHTML = "<i></i><i></i><i></i>";
     if (label) ui.typing.append(` ${label}`);
-    ui.log.append(ui.typing);
-    ui.log.scrollTop = ui.log.scrollHeight;
+    grow(() => ui.log.append(ui.typing));
   }
   function hideTyping() {
     ui.typing?.remove();
@@ -463,10 +504,9 @@
             else if (mode === "home") mascot.once("notify");
             currentMsg = addMsg("");
           }
-          currentMsg.textContent += e.text;
+          grow(() => (currentMsg.textContent += e.text));
           peekText += e.text;
           if (mode === "home") showPeek(peekText);
-          ui.log.scrollTop = ui.log.scrollHeight;
         }
         if (e.type === "proposals") {
           const wasShowing = mode === "active";
@@ -484,6 +524,7 @@
       addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
     } finally {
       hideTyping();
+      saveLog(); // 流し込んだ文は、流し終えてから残す
       busy = false;
       ui.send.disabled = false;
       ui.char.classList.remove("thinking", "talking");
@@ -543,11 +584,16 @@
     mascot.wake();
     if (mode === "active") return void activate(); // 「後で」で戻る途中なら取り消す
     await activate();
-    if (!queue.length) addMsg("何かお手伝いしましょうか？ 使い方やデータのことなど、何でも聞いてください。");
+    const hello = "何かお手伝いしましょうか？ 使い方やデータのことなど、何でも聞いてください。";
+    if (!queue.length && [...ui.log.querySelectorAll(".agent-msg")].at(-1)?.textContent !== hello) addMsg(hello);
     renderCard();
     ui.input.focus({ preventScroll: true });
   };
   ui.char.addEventListener("click", resume);
+  ui.newer.addEventListener("click", toBottom);
+  ui.log.addEventListener("scroll", () => {
+    if (atBottom()) ui.newer.hidden = true;
+  }, { passive: true });
   ui.peek.addEventListener("click", resume);
   ui.form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -572,6 +618,7 @@
     } catch {
       // 次のきっかけで取り戻す
     }
+    restoreLog(); // after /v1/state: the passport is in hand, so the key names this user
     // A reload or the next page of a multi-page app is not a new login: greet once per tab and user.
     const key = `mimo:greeted:${whoAmI()}`;
     if (sessionStorage.getItem(key)) {
@@ -596,6 +643,7 @@
           <button class="agent-later" type="button">後で</button>
         </div>
         <div class="agent-log" aria-live="polite"></div>
+        <button class="agent-newer" type="button" hidden>新しい発言 ↓</button>
         <div class="agent-card-slot"></div>
         <form class="agent-input">
           <input type="text" placeholder="使い方やデータについて質問する" aria-label="アシスタントへの質問" maxlength="2000" />
@@ -611,7 +659,7 @@
     document.body.append(layer);
     const $ = (s) => layer.querySelector(s);
     return {
-      layer, panel: $(".agent-panel"), log: $(".agent-log"), cardSlot: $(".agent-card-slot"),
+      layer, panel: $(".agent-panel"), log: $(".agent-log"), newer: $(".agent-newer"), cardSlot: $(".agent-card-slot"),
       progress: $(".agent-progress"), mode: $(".agent-mode"), later: $(".agent-later"),
       form: $(".agent-input"), input: $(".agent-input input"), send: $(".agent-input button"),
       peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"), anim: $(".agent-anim"),

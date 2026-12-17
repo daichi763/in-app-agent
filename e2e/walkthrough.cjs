@@ -177,6 +177,17 @@ async function main() {
       expect((await title()) === "12/16 遅番に欠員 1名", `先頭のカード: ${await title()}`);
     });
 
+    await check("14. 同じ欠勤連絡がもう一度届いても、カードは増えない", async () => {
+      const progress = () => page.locator(".agent-progress").innerText();
+      const before = await progress();
+      const n = turns.length;
+      await page.locator('[data-sim="absence"]').click();
+      while (turns.length <= n) await sleep(100);
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      await sleep(1500);
+      expect((await progress()) === before, `進み具合が ${before} → ${await progress()}`);
+    });
+
     await check("9. 再読み込みしてもあいさつは繰り返さず、残りのカードが戻る", async () => {
       const logins = turns.filter((k) => k === "login").length;
       await page.reload();
@@ -299,6 +310,33 @@ async function main() {
       } finally {
         await admin.close();
       }
+    });
+
+    await check("15. ログが長くなってもパネルは画面の6割ほどで止まり、上を読んでいる間は「新しい発言」の印が出る", async () => {
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      for (let i = 0; i < 55; i++) {
+        await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+        await page.locator(".agent-input input").fill(`確認 ${i}`);
+        await page.locator(".agent-input button").click();
+      }
+      await page.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+      const box = await page.locator(".agent-panel").boundingBox();
+      expect(box.height <= 800 * 0.62 + 2, `パネルの高さ ${box.height}`);
+      expect((await page.locator(".agent-msg").count()) <= 100, `ログ ${await page.locator(".agent-msg").count()} 件`);
+      const inView = await page.locator(".agent-input input").boundingBox();
+      expect(inView && inView.y + inView.height <= 800, "入力欄が画面の外");
+      await page.locator(".agent-log").evaluate((el) => (el.scrollTop = 0));
+      await page.locator('[data-sim="new_correction"]').click(); // 新しい申請は必ず新しい項目になる（残業はここまでに処理済み）
+      await page.locator(".agent-newer").waitFor({ state: "visible", timeout: 15000 });
+      expect((await page.locator(".agent-log").evaluate((el) => el.scrollTop)) < 5, "読んでいる位置が動いた");
+      await page.locator(".agent-newer").click();
+      await page.locator(".agent-newer").waitFor({ state: "hidden" });
+      expect(await page.locator(".agent-log").evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 40), "一番下へ行かない");
+      await page.reload();
+      await page.locator(".agent-char").click();
+      await page.locator(".agent-panel.open").waitFor();
+      expect((await log()).includes("確認 54"), "再読み込みでログが戻らない");
     });
 
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);
