@@ -11,13 +11,7 @@ if (!PAGE_TITLES[page]) page = "dashboard";
 const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
-function render(prevKpis) {
-  document.getElementById("page-title").textContent = PAGE_TITLES[page];
-  document.body.dataset.mimoPage = PAGE_TITLES[page]; // ミモが「表示中の画面」として読む
-  document.getElementById("today").textContent = `${state.today.slice(0, 4)}年${md(state.today).replace("/", "月")}日（火）`;
-  document.getElementById("avatar").textContent = state.user.name.slice(0, 1);
-  document.getElementById("store-name").textContent = state.company;
-  // 画面の中の操作ボタン。押す処理はここ1つだけ。
+// 画面の中の操作ボタン。押す処理はここ1つだけ（描き直しても増やさないよう、render の外で一度だけ付ける）。
 view.addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]");
   if (!b || b.disabled) return;
@@ -37,7 +31,13 @@ view.addEventListener("input", (e) => {
   }
 });
 
-document.querySelectorAll(".sidebar nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
+function render(prevKpis) {
+  document.getElementById("page-title").textContent = PAGE_TITLES[page];
+  document.body.dataset.mimoPage = PAGE_TITLES[page]; // ミモが「表示中の画面」として読む
+  document.getElementById("today").textContent = `${state.today.slice(0, 4)}年${md(state.today).replace("/", "月")}日（火）`;
+  document.getElementById("avatar").textContent = state.user.name.slice(0, 1);
+  document.getElementById("store-name").textContent = state.company;
+  document.querySelectorAll(".sidebar nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   document.querySelectorAll("[data-kpi]").forEach((el) => (el.textContent = state.kpis[el.dataset.kpi] || ""));
   view.innerHTML = PAGES[page]();
   if (prevKpis) {

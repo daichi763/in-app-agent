@@ -429,7 +429,7 @@
       // 共有の端末で、前の利用者のログをこのタブに残さない
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const k = sessionStorage.key(i);
-        if (k?.startsWith("mimo:log:") && k !== logKey()) sessionStorage.removeItem(k);
+        if (k && /^mimo:(log|guide):/.test(k) && k !== logKey() && k !== guideKey()) sessionStorage.removeItem(k);
       }
       const rows = JSON.parse(sessionStorage.getItem(logKey()) || "[]");
       for (const [cls, text] of rows.slice(-LOG_MAX)) {
@@ -734,7 +734,32 @@
     return target === base || target.startsWith(base + "/");
   }
 
-  function runGuide(g) {
+  // 画面ごとに読み込み直すアプリでも続くよう、進み具合をこのタブの中に残す（読み込み直したら start が戻す）。
+  // moving: ミモが画面の移動を頼んだ・光らせた場所が押された直後（読み込み直した先が違う画面でも、一時停止にしない）。
+  const guideKey = () => `mimo:guide:${whoAmI()}`;
+  function saveGuide({ moving = false, i } = {}) {
+    try {
+      const run = guide;
+      const at = i ?? run?.i;
+      if (!run || run.done || at >= run.g.steps.length) return sessionStorage.removeItem(guideKey());
+      const { g, paused, logged, missed } = run;
+      sessionStorage.setItem(guideKey(), JSON.stringify({ g, i: at, paused, moving, logged: [...logged], missed: [...missed], at: Date.now() }));
+    } catch {
+      // 残せなくても案内は続ける
+    }
+  }
+  function restoreGuide() {
+    let s = null;
+    try {
+      s = JSON.parse(sessionStorage.getItem(guideKey()) || "null");
+    } catch {
+      // 壊れた記録は使わない
+    }
+    if (s && s.g?.steps?.[s.i] && Date.now() - s.at < 30 * 60 * 1000) runGuide(s.g, s);
+    else saveGuide();
+  }
+
+  function runGuide(g, from) {
     if (!g || !Array.isArray(g.steps) || !g.steps.length) return;
     endGuide(false);
     clearTimeout(closeTimer);
@@ -743,9 +768,14 @@
     ui.panel.classList.remove("open");
     mode = "guide";
     updateBadge();
-    guide = { g, i: 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false, logged: new Set(), missed: new Set() };
+    guide = {
+      g, i: from?.i ?? 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false,
+      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []),
+    };
     watchTimer = setInterval(watchPage, 500);
-    showStep();
+    // 読み込み直した先が手順の画面でなく、ミモが移したのでもなければ、利用者が自分で移った
+    if (from && (from.paused || (!from.moving && !onStepPage(g.steps[guide.i])))) pauseGuide();
+    else showStep();
   }
 
   async function showStep() {
@@ -761,9 +791,11 @@
       run.logged.add(run.i);
       addMsg(step.say, "guide");
     }
+    saveGuide();
     // 2. 手順の画面へ（違えばアプリに頼み、最大 5 秒待つ）
     if (!onStepPage(step)) {
       run.asked = true;
+      saveGuide({ moving: true });
       signal("mimo:navigate-request", { page: step.page.id });
       const until = Date.now() + 5000;
       while (!onStepPage(step) && Date.now() < until) {
@@ -771,7 +803,10 @@
         if (!alive()) return;
       }
     }
-    if (onStepPage(step)) run.asked = false; // 移れなかったときは一時停止にせず、見つからなかったとして扱う
+    // 移れなかったら、いまの画面で探さない（似た名前の違うボタンを光らせないため）。見つからなかったとして文だけを出す。
+    // 場所を探していないので、見つからなかった知らせは送らない。asked のままにして一時停止にもしない。
+    if (!onStepPage(step)) return notFound(run, step, false);
+    run.asked = false;
     // 3. 場所を 200ms ごとに、最大 4 秒探す
     const until = Date.now() + 4000;
     let els = [];
@@ -791,13 +826,14 @@
     say(step.say, { next: run.g.point || step.advance === "next", close: run.g.point && last });
   }
 
-  function notFound(run, step) {
+  function notFound(run, step, report = true) {
     run.els = [];
     ui.spot.hidden = true;
     say(`${step.say}\n${GUIDE_TEXT.missing}`, { next: true, close: run.g.point });
     // 送るのは手順の id と番号だけ。指すだけの案内は手順ではないので送らない。
-    if (!run.g.point && !run.missed.has(run.i)) {
+    if (report && !run.g.point && !run.missed.has(run.i)) {
       run.missed.add(run.i);
+      saveGuide();
       api("/v1/guide-miss", { guide_id: run.g.id, step: run.i }).catch(() => {});
     }
   }
@@ -813,6 +849,7 @@
 
   function finishGuide(run) {
     run.done = true;
+    saveGuide();
     run.seq++;
     run.els = [];
     ui.spot.hidden = true;
@@ -828,6 +865,7 @@
     run.els = [];
     ui.spot.hidden = true;
     say(GUIDE_TEXT.moved, { resume: true });
+    saveGuide();
   }
 
   /** Ends the guide. home: go back to the corner (false when something else takes over, such as the panel). */
@@ -835,9 +873,11 @@
     if (!guide) return;
     guide.seq++;
     guide = null;
+    saveGuide();
     clearInterval(watchTimer);
     ui.spot.hidden = true;
     ui.guide.hidden = true;
+    ui.guideSay.textContent = "";
     if (home) goHome();
     else mode = "home";
   }
@@ -859,6 +899,7 @@
       if (run.g.steps[run.i].advance !== "click" || !run.els.some((el) => el.contains(e.target))) return;
       run.advancing = true;
       const at = run.i;
+      saveGuide({ moving: true, i: at + 1 }); // 押した場所が別の画面へのリンクで、読み込み直しても次の手順から
       setTimeout(() => guide === run && run.i === at && !run.paused && nextStep(), 300);
     },
     true,
@@ -999,6 +1040,7 @@
       // 次のきっかけで取り戻す
     }
     restoreLog(); // after /v1/state: the passport is in hand, so the key names this user
+    restoreGuide();
     // A reload or the next page of a multi-page app is not a new login: greet once per tab and user.
     const key = `mimo:greeted:${whoAmI()}`;
     if (sessionStorage.getItem(key)) {

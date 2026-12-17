@@ -105,7 +105,8 @@ async function main() {
   // 光らせる枠と吹き出し
   const spotShown = () => page.locator(".agent-spot").isVisible();
   const guideSay = () => page.locator(".agent-guide-say").textContent();
-  const waitSay = (t, timeout = 10000) => page.waitForFunction((x) => document.querySelector(".agent-guide-say")?.textContent.includes(x), t, { timeout });
+  const waitSay = (t, timeout = 10000) =>
+    page.waitForFunction((x) => !document.querySelector(".agent-guide")?.hidden && document.querySelector(".agent-guide-say").textContent.includes(x), t, { timeout });
   const rectOf = (sel) => page.evaluate((s) => {
     const rs = [...document.querySelectorAll(s)].map((el) => el.getBoundingClientRect()).filter((r) => r.width && r.height);
     if (!rs.length) return null;
@@ -443,6 +444,62 @@ async function main() {
       expect(!(await spotShown()), "見つからないのに枠が出ている");
       await page.locator(".agent-guide-stop").click();
       await page.locator(".agent-guide").waitFor({ state: "hidden", timeout: 3000 });
+    });
+
+    await check("21. 画面を移せなかったときは、いまの画面の似た場所を光らせず、見つからなかったとして文だけを出す", async () => {
+      await page.locator('.sidebar nav a[data-page="employees"]').click();
+      // アプリが画面移動の頼みに応えない場合を作り、いまの画面に同じ名前のボタンを置く
+      await page.evaluate(() => {
+        window.__dispatch = window.dispatchEvent;
+        window.dispatchEvent = (e) => (e.type === "mimo:navigate-request" ? true : window.__dispatch.call(window, e));
+        const b = Object.assign(document.createElement("button"), { id: "decoy", textContent: "リマインド" });
+        document.getElementById("view").prepend(b);
+      });
+      const before = misses.length;
+      await ask("日報のリマインドを送りたい");
+      await waitSay("この画面では場所を示せませんでした", 15000);
+      expect(!(await spotShown()), "違う画面のボタンが光った");
+      await sleep(500);
+      expect(misses.length === before, "画面を移せなかっただけなのに、見つからなかったと知らせた");
+      await page.locator(".agent-guide-stop").click();
+      await page.evaluate(() => {
+        window.dispatchEvent = window.__dispatch;
+        document.getElementById("decoy")?.remove();
+      });
+    });
+
+    await check("22. 案内の途中で読み込み直しても続き、自分で別の画面へ移っていれば一時停止する", async () => {
+      const line = "未提出の人の行の［リマインド］を押します";
+      await ask("日報のリマインドを送りたい");
+      await page.waitForFunction(() => location.hash === "#reports", null, { timeout: 10000 });
+      await page.locator(".agent-spot").waitFor({ state: "visible", timeout: 6000 });
+      const logged = await count(line);
+      await page.reload();
+      await page.locator(".agent-spot").waitFor({ state: "visible", timeout: 10000 });
+      await waitSay(line);
+      expect((await count(line)) === logged, "読み込み直すと案内の一言がログに重なった");
+      // 画面ごとに読み込み直すアプリで、利用者が自分で別の画面へ移った場合
+      await page.evaluate(() => {
+        history.replaceState(null, "", "#employees");
+        location.reload();
+      });
+      await waitSay("画面が移りました。案内を続けますか？", 10000);
+      expect((await page.evaluate(() => location.hash)) === "#employees", "勝手に画面を戻した");
+      await page.locator(".agent-guide-stop").click();
+      await page.locator(".agent-guide").waitFor({ state: "hidden", timeout: 3000 });
+    });
+
+    await check("23. デモアプリの画面の操作ボタンの処理は1つだけで、描き直しても増えない", async () => {
+      for (const p of ["attendance", "reports", "dashboard"]) await page.locator(`.sidebar nav a[data-page="${p}"]`).click();
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        const { result } = await cdp.send("Runtime.evaluate", { expression: 'document.getElementById("view")' });
+        const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
+        const n = (t) => listeners.filter((l) => l.type === t).length;
+        expect(n("click") === 1 && n("input") === 1, `click ${n("click")} 個・input ${n("input")} 個`);
+      } finally {
+        await cdp.detach();
+      }
     });
 
     await check("19. 管理画面で手順の一覧を見て、一言を直して使わないにでき、開き直しても残る", async () => {
