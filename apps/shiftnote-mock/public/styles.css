@@ -76,3 +76,11 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 .page-note { color: var(--muted); margin: -6px 0 14px; }
 .focus-flash { animation: focusFlash 1.6s ease; }
 @keyframes focusFlash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent-soft); } 100% { box-shadow: none; } }
+
+/* 画面の中の操作ボタンと検索欄 */
+td.ops { white-space: nowrap; }
+.op { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 6px; padding: 3px 10px; font-size: 12px; margin-right: 4px; }
+.op:not(.ghost) { border-color: transparent; background: var(--accent); color: #fff; }
+.op:disabled { opacity: .5; cursor: default; }
+.search { margin-bottom: 12px; }
+.search input { width: 260px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--surface); }

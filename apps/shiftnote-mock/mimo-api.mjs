@@ -14,14 +14,14 @@ const empty = { type: "object", properties: {}, additionalProperties: false };
 export const MANIFEST = {
   app_id: APP_ID,
   name: SERVICE_NAME,
-  version: "2026-12-15.1",
+  version: "2026-12-17.1",
   description: "勤怠・シフト管理SaaS。店舗マネージャーが打刻修正の承認、シフトの欠員対応、日報の確認、残業・有給の管理を行う管理画面。",
   pages: [
-    { id: "dashboard", name: "ダッシュボード", description: "本日の承認待ち・欠員・日報未提出の件数と、最近のアクティビティ" },
-    { id: "attendance", name: "勤怠", description: "打刻修正の申請の一覧と状態" },
-    { id: "shifts", name: "シフト", description: "明日（12/16）のシフト表と欠員" },
-    { id: "reports", name: "日報", description: "本日の日報の提出状況" },
-    { id: "employees", name: "従業員", description: "従業員の一覧（雇用形態・スキル）" },
+    { id: "dashboard", path: "#dashboard", name: "ダッシュボード", description: "本日の承認待ち・欠員・日報未提出の件数と、最近のアクティビティ" },
+    { id: "attendance", path: "#attendance", name: "勤怠", description: "打刻修正の申請の一覧と状態" },
+    { id: "shifts", path: "#shifts", name: "シフト", description: "明日（12/16）のシフト表と欠員" },
+    { id: "reports", path: "#reports", name: "日報", description: "本日の日報の提出状況" },
+    { id: "employees", path: "#employees", name: "従業員", description: "従業員の一覧（雇用形態・スキル）" },
   ],
   glossary: [
     { term: "打刻修正", meaning: "従業員が出勤・退勤・休憩の打刻時刻を直す申請。管理者の承認で確定する" },

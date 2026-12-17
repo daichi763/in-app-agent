@@ -100,6 +100,14 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
         req.on("close", () => browsers.delete(res));
         return;
       }
+      if (req.method === "POST" && url.pathname === "/api/action") {
+        // 画面の中のボタン。ミモを通さない、利用者自身の操作。
+        const { action, ...params } = await readJson(req);
+        const out = MANIFEST.actions.some((x) => x.name === action) ? act(action, params) : null;
+        if (!out) return sendJson(res, 400, { ok: false, message: "この操作はできません。" });
+        if (out.ok) for (const b of browsers) b.write(`data: ${JSON.stringify({ kind: "changed" })}\n\n`);
+        return sendJson(res, 200, out);
+      }
       if (req.method === "POST" && url.pathname === "/api/simulate") {
         const { kind } = await readJson(req);
         const evt = store.simulate(kind);

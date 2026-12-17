@@ -4,6 +4,7 @@
 const PAGE_TITLES = { dashboard: "ダッシュボード", attendance: "勤怠", shifts: "シフト", reports: "日報", employees: "従業員" };
 const view = document.getElementById("view");
 let state = null;
+let query = ""; // 従業員の検索欄（画面の中だけで絞る）
 let page = location.hash.slice(1) || "dashboard";
 if (!PAGE_TITLES[page]) page = "dashboard";
 
@@ -16,7 +17,27 @@ function render(prevKpis) {
   document.getElementById("today").textContent = `${state.today.slice(0, 4)}年${md(state.today).replace("/", "月")}日（火）`;
   document.getElementById("avatar").textContent = state.user.name.slice(0, 1);
   document.getElementById("store-name").textContent = state.company;
-  document.querySelectorAll(".sidebar nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
+  // 画面の中の操作ボタン。押す処理はここ1つだけ。
+view.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b || b.disabled) return;
+  b.disabled = true;
+  const ids = b.dataset.ids.split(",");
+  const params =
+    b.dataset.act === "contact_shift_candidates" ? { shift_id: b.dataset.shift, employee_ids: ids }
+    : b.dataset.act === "send_report_reminders" ? { employee_ids: ids }
+    : { record_ids: ids };
+  await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: b.dataset.act, ...params }) });
+  await refresh();
+});
+view.addEventListener("input", (e) => {
+  if (e.target.matches('input[type="search"]')) {
+    query = e.target.value.trim();
+    view.querySelectorAll("tr[data-name]").forEach((tr) => (tr.hidden = !!query && !tr.dataset.name.includes(query)));
+  }
+});
+
+document.querySelectorAll(".sidebar nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   document.querySelectorAll("[data-kpi]").forEach((el) => (el.textContent = state.kpis[el.dataset.kpi] || ""));
   view.innerHTML = PAGES[page]();
   if (prevKpis) {
@@ -52,33 +73,43 @@ const PAGES = {
   attendance() {
     const label = { pending: "承認待ち", approved: "承認済み", rejected: "却下" };
     return `<p class="page-note">打刻修正の申請</p><div class="card"><table>
-      <tr><th>従業員</th><th>日付</th><th>種別</th><th>修正内容</th><th>理由</th><th>状態</th></tr>
+      <tr><th>従業員</th><th>日付</th><th>種別</th><th>修正内容</th><th>理由</th><th>状態</th><th>操作</th></tr>
       ${state.timeCorrections.map((t) => `<tr><td>${esc(t.employeeName)}</td><td>${md(t.date)}</td><td>${t.kind}</td>
         <td>${t.from} → ${t.to}（${t.diffMinutes}分）</td><td>${esc(t.reason)}</td>
-        <td><span class="tag ${t.status}">${label[t.status]}</span></td></tr>`).join("")}
+        <td><span class="tag ${t.status}">${label[t.status]}</span></td>
+        <td class="ops">${t.status === "pending"
+          ? `<button class="op" data-act="approve_time_corrections" data-ids="${esc(t.id)}">承認</button><button class="op ghost" data-act="reject_time_corrections" data-ids="${esc(t.id)}">却下</button>`
+          : ""}</td></tr>`).join("")}
     </table></div>`;
   },
   shifts() {
     return `<p class="page-note">12/16（水）のシフト</p><div class="card"><table>
-      <tr><th>枠</th><th>時間</th><th>人数</th><th>担当</th><th>メモ</th></tr>
+      <tr><th>枠</th><th>時間</th><th>人数</th><th>担当</th><th>メモ</th><th>操作</th></tr>
       ${state.shifts.map((s) => {
         const short = s.required - s.assigned.length;
+        const ids = s.candidates.map((c) => c.employeeId).join(",");
         return `<tr><td>${s.name}</td><td>${s.start}〜${s.end}</td>
           <td><span class="tag ${short > 0 ? "gap" : "done"}">${s.assigned.length} / ${s.required}</span></td>
           <td>${s.assignedNames.map(esc).join("、")}</td>
-          <td>${esc(s.note)}${s.contactedNames.length ? `<br><span class="tag">連絡済み: ${s.contactedNames.map(esc).join("、")}</span>` : ""}</td></tr>`;
+          <td>${esc(s.note)}${s.contactedNames.length ? `<br><span class="tag">連絡済み: ${s.contactedNames.map(esc).join("、")}</span>` : ""}</td>
+          <td class="ops">${short > 0 && ids
+            ? `<button class="op" data-act="contact_shift_candidates" data-shift="${esc(s.id)}" data-ids="${esc(ids)}">候補者に連絡</button>`
+            : ""}</td></tr>`;
       }).join("")}
     </table></div>`;
   },
   reports() {
     return `<p class="page-note">本日の日報</p><div class="card"><table>
-      <tr><th>従業員</th><th>状態</th></tr>
-      ${state.reports.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.submitted ? '<span class="tag done">提出済み</span>' : `<span class="tag pending">未提出</span> ${r.reminded ? '<span class="tag">リマインド済み</span>' : ""}`}</td></tr>`).join("")}
+      <tr><th>従業員</th><th>状態</th><th>操作</th></tr>
+      ${state.reports.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.submitted ? '<span class="tag done">提出済み</span>' : `<span class="tag pending">未提出</span> ${r.reminded ? '<span class="tag">リマインド済み</span>' : ""}`}</td>
+        <td class="ops">${r.submitted ? "" : `<button class="op" data-act="send_report_reminders" data-ids="${esc(r.employeeId)}">リマインド</button>`}</td></tr>`).join("")}
     </table></div>`;
   },
   employees() {
-    return `<div class="card"><table><tr><th>氏名</th><th>雇用形態</th><th>スキル</th></tr>
-      ${state.employees.map((e) => `<tr><td>${esc(e.name)}</td><td>${e.role}</td><td>${e.skills.join("、")}</td></tr>`).join("")}
+    const hit = (e) => !query || e.name.includes(query);
+    return `<div class="search"><input type="search" aria-label="従業員を検索" placeholder="名前で絞り込む" value="${esc(query)}"></div>
+      <div class="card"><table><tr><th>氏名</th><th>雇用形態</th><th>スキル</th></tr>
+      ${state.employees.map((e) => `<tr data-name="${esc(e.name)}"${hit(e) ? "" : " hidden"}><td>${esc(e.name)}</td><td>${e.role}</td><td>${e.skills.join("、")}</td></tr>`).join("")}
     </table></div>`;
   },
 };

@@ -46,10 +46,20 @@ test("manifest lists 5 pages, 6 reads and 5 actions", async () => {
   const m = await (await call("/mimo/manifest")).json();
   assert.equal(m.app_id, "shiftnote");
   assert.deepEqual(m.pages.map((p) => p.id), ["dashboard", "attendance", "shifts", "reports", "employees"]);
+  assert.equal(m.version, "2026-12-17.1");
+  assert.deepEqual(m.pages.map((p) => p.path), ["#dashboard", "#attendance", "#shifts", "#reports", "#employees"]);
   assert.deepEqual(m.reads.map((r) => r.name), ["get_time_corrections", "get_shifts", "get_daily_reports", "get_overtime", "get_paid_leave", "get_employees"]);
   assert.deepEqual(m.actions.map((a) => a.name), ["approve_time_corrections", "reject_time_corrections", "contact_shift_candidates", "send_report_reminders", "send_notice"]);
   assert.deepEqual(m.admin_roles, ["manager"]);
   assert.ok(m.reads.every((r) => r.max_rows === 20));
+});
+
+test("the screen's own buttons change data through /api/action", async () => {
+  const r = await call("/api/action", { method: "POST", body: { action: "approve_time_corrections", record_ids: ["tc1"] }, auth: null });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).ok, true);
+  const s = await (await call("/api/state", { auth: null })).json();
+  assert.equal(s.state.timeCorrections.find((t) => t.id === "tc1").status, "approved");
 });
 
 test("attention has no health reason and at most 3 suggested actions per item", async () => {
