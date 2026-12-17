@@ -346,3 +346,15 @@ it("the budget fallback points to the app's help center when the manifest names 
   });
   expect(events.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toContain("https://help.test/shiftnote");
 });
+
+it("a duplicate proposal is not sent again; the AI is told it is already shown", async () => {
+  const session = { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
+  await turn({ kind: "login", page: "dashboard" }, [msg([propose()], "tool_use"), msg([text("1件あります。")], "end_turn")], { session });
+  const r = await turn({ kind: "user_message", text: "日報は？" }, [msg([propose("t2")], "tool_use"), msg([text("はい。")], "end_turn")], { session });
+  expect(r.events.filter((e) => e.type === "proposals")).toEqual([]);
+  const res = r.calls[1].messages.at(-1).content[0];
+  expect(res).toMatchObject({ type: "tool_result", tool_use_id: "t2" });
+  expect(JSON.stringify(res)).toContain("すでに出ています");
+  expect(JSON.stringify(res)).toContain("日報未提出 1名");
+  expect(res.is_error ?? false).toBe(false);
+});

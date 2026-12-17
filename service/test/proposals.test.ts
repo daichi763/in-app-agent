@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { openProposals, registerProposals, toClient, validateProposals, type ProposalStore } from "../src/proposals";
 import { M } from "./fixtures";
 
@@ -42,7 +42,7 @@ it("explains what is wrong so the model can fix it", () => {
 
 it("registers ids and hides params from the client", () => {
   const store: ProposalStore = { seq: 0, proposals: new Map() };
-  const [c] = registerProposals(store, okList, 1);
+  const { cards: [c] } = registerProposals(store, okList, 1);
   expect(c.id).toBe("p1");
   expect(c.options[0].id).toBe("p1o1");
   expect(c.options[1]).toEqual({ id: "p1o2", label: "一覧を見る", action: "open_page", page: "reports" });
@@ -51,21 +51,21 @@ it("registers ids and hides params from the client", () => {
   expect(stored).toMatchObject({ status: "open", createdAt: 1 });
   expect(stored.options[0].params).toEqual({ employee_ids: ["e1", "e2"] });
   expect(toClient(stored)).toEqual(c);
-  const [c2] = registerProposals(store, [{ ...okList[0], kind: "rep:e1,e2" }], 2);
+  const { cards: [c2] } = registerProposals(store, [{ ...okList[0], kind: "rep:e1,e2" }], 2);
   expect(c2.id).toBe("p2");
   expect(store.proposals.get("p2")!.kind).toBe("rep:e1,e2");
 });
 
 it("lists only open proposals", () => {
   const store: ProposalStore = { seq: 0, proposals: new Map() };
-  registerProposals(store, [...okList, ...okList], 1);
+  registerProposals(store, [okList[0], { ...okList[0], title: "日報未提出 3名" }], 1);
   store.proposals.get("p1")!.status = "done";
   expect(openProposals(store).map((p) => p.id)).toEqual(["p2"]);
 });
 
 it("shows free text the user would send (not ids) on the option before it is pressed", () => {
   const store: ProposalStore = { seq: 0, proposals: new Map() };
-  const [c] = registerProposals(store, [{
+  const { cards: [c] } = registerProposals(store, [{
     title: "残業の連絡", summary: "中村さんの残業", priority: "normal",
     options: [
       { label: "本人に連絡する", action: "send_notice", params: { employee_ids: ["e8"], message: "月末までは定時での退勤をお願いします。" } },
@@ -75,4 +75,54 @@ it("shows free text the user would send (not ids) on the option before it is pre
   expect(c.options[0].detail).toBe("月末までは定時での退勤をお願いします。");
   expect(c.options[1].detail).toBeUndefined();
   expect(JSON.stringify(c)).not.toContain("e8");
+});
+
+describe("duplicates", () => {
+  const base = okList[0];
+  const aiShape = okList[0];
+  let store: ProposalStore;
+  beforeEach(() => {
+    store = { seq: 0, proposals: new Map() };
+  });
+
+  it("skips a proposal whose source_id is already open", () => {
+    registerProposals(store, [{ ...base, kind: "gap:s1:e6" }], 1);
+    const r = registerProposals(store, [{ ...base, title: "別の題名", kind: "gap:s1:e6" }], 2);
+    expect(r.cards).toEqual([]);
+    expect(r.skipped).toEqual(["別の題名"]);
+    expect(store.proposals.size).toBe(1);
+  });
+  it("dedupes within one call", () => {
+    const r = registerProposals(store, [{ ...base, kind: "k1" }, { ...base, title: "二枚目", kind: "k1" }], 1);
+    expect(r.cards.map((c) => c.id)).toEqual(["p1"]);
+    expect(r.skipped).toEqual(["二枚目"]);
+  });
+  it("without source_id, skips the same title while it is open", () => {
+    registerProposals(store, [base], 1);
+    expect(registerProposals(store, [base], 2).cards).toEqual([]);
+    store.proposals.get("p1")!.status = "done";
+    expect(registerProposals(store, [base], 3).cards).toHaveLength(1); // closed: the same title may come back
+  });
+  it("blocks a closed source_id until the next login", () => {
+    store.logins = 1;
+    registerProposals(store, [{ ...base, kind: "k1" }], 11);
+    Object.assign(store.proposals.get("p1")!, { status: "dismissed", closedAtLogin: 1 });
+    expect(registerProposals(store, [{ ...base, kind: "k1" }], 13).cards).toEqual([]);
+    store.logins = 2;
+    expect(registerProposals(store, [{ ...base, kind: "k1" }], 21).cards).toHaveLength(1);
+  });
+  it("old rooms count as login 0", () => {
+    registerProposals(store, [{ ...base, kind: "k1" }], 5);
+    store.proposals.get("p1")!.status = "done"; // no closedAtLogin, no logins
+    expect(registerProposals(store, [{ ...base, kind: "k1" }], 6).cards).toEqual([]);
+    store.logins = 1;
+    expect(registerProposals(store, [{ ...base, kind: "k1" }], 7).cards).toHaveLength(1);
+  });
+  it("reads source_id from the AI's input", () => {
+    const r = validateProposals({ proposals: [{ ...aiShape, source_id: "gap:s1:e6" }] }, M);
+    expect(r.ok && r.proposals[0].kind).toBe("gap:s1:e6");
+    const bad = validateProposals({ proposals: [{ ...aiShape, source_id: "x".repeat(101) }] }, M);
+    expect(bad.ok).toBe(false);
+    expect(validateProposals({ proposals: [{ ...aiShape, source_id: 3 }] }, M).ok).toBe(false);
+  });
 });

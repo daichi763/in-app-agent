@@ -199,10 +199,13 @@ export async function runLiveTurn(ctx: {
       if (u.name === "propose_actions") {
         const v = validateProposals(u.input, m);
         if (!v.ok) return result(v.errors.join("\n"), true);
-        const cards = registerProposals(session.store, v.proposals, ctx.now());
+        const { cards, skipped } = registerProposals(session.store, v.proposals, ctx.now());
+        const dup = skipped.join("、");
+        if (!cards.length) return result(`（${dup}）はすでに出ています。重ねて出さないでください。`);
         shownTitles.push(...cards.map((c) => c.title));
         say({ type: "proposals", proposals: cards });
-        return result(`提案カードを表示しました（${cards.map((c) => c.title).join("、")}）。ユーザーの選択を待っています。`);
+        const also = skipped.length ? `（${dup}）はすでに出ているので、重ねて出していません。` : "";
+        return result(`提案カードを表示しました（${cards.map((c) => c.title).join("、")}）。${also}ユーザーの選択を待っています。`);
       }
       emit({ type: "status", text: "確認しています…" });
       if (u.name === "get_attention") return result(JSON.stringify(await app.attention()));

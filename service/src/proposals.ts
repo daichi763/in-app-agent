@@ -6,6 +6,7 @@ import type { ClientProposal, Manifest, Priority, Proposal, ProposalOption } fro
 
 export const LIMITS = { proposals: 5, options: 3, label: 20, title: 40, summary: 300 } as const;
 export const BUILTIN_ACTIONS = ["open_page", "dismiss"] as const;
+export const SOURCE_ID_MAX = 100;
 
 export type ProposalInput = {
   title: string;
@@ -14,7 +15,8 @@ export type ProposalInput = {
   options: Omit<ProposalOption, "id">[];
   kind?: string;
 };
-export type ProposalStore = { seq: number; proposals: Map<string, Proposal> };
+/** logins: how many times the user logged in to this room (closed cards block their item until the next one). */
+export type ProposalStore = { seq: number; proposals: Map<string, Proposal>; logins?: number };
 
 const PRIORITIES = new Set(["high", "normal", "low"]);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -50,6 +52,9 @@ export function validateProposals(input: unknown, m: Manifest): { ok: true; prop
     if (!text(p.title, LIMITS.title)) errors.push(`${at}.title: 1〜${LIMITS.title}文字にしてください。`);
     if (!text(p.summary, LIMITS.summary)) errors.push(`${at}.summary: 1〜${LIMITS.summary}文字にしてください。`);
     if (!PRIORITIES.has(p.priority as string)) errors.push(`${at}.priority: high / normal / low のどれかにしてください。`);
+    if (p.source_id !== undefined && !(typeof p.source_id === "string" && p.source_id.trim() && [...p.source_id].length <= SOURCE_ID_MAX)) {
+      errors.push(`${at}.source_id: 1〜${SOURCE_ID_MAX}文字の文字列にしてください。`);
+    }
     const opts = p.options;
     if (!Array.isArray(opts) || opts.length < 1 || opts.length > LIMITS.options) {
       errors.push(`${at}.options: 選択肢は1〜${LIMITS.options}個にしてください。`);
@@ -83,14 +88,31 @@ export function validateProposals(input: unknown, m: Manifest): { ok: true; prop
       summary: p.summary as string,
       priority: p.priority as Priority,
       options,
-      ...(typeof p.kind === "string" ? { kind: p.kind } : {}),
+      ...(typeof p.source_id === "string" ? { kind: p.source_id } : {}),
     });
   });
   return errors.length ? { ok: false, errors } : { ok: true, proposals: out };
 }
 
-export function registerProposals(store: ProposalStore, list: ProposalInput[], now: number): ClientProposal[] {
-  return list.map((p) => {
+/**
+ * Adds cards, skipping duplicates: an item (source_id) that is open, or was closed since the last
+ * login; without a source_id, a title that is open. Returns the new cards and the skipped titles.
+ */
+export function registerProposals(store: ProposalStore, list: ProposalInput[], now: number): { cards: ClientProposal[]; skipped: string[] } {
+  const cards: ClientProposal[] = [];
+  const skipped: string[] = [];
+  const login = store.logins ?? 0;
+  const shown = (p: ProposalInput) =>
+    [...store.proposals.values()].some((c) =>
+      p.kind !== undefined
+        ? c.kind === p.kind && (c.status === "open" || (c.closedAtLogin ?? 0) === login)
+        : c.status === "open" && c.title === p.title,
+    );
+  for (const p of list) {
+    if (shown(p)) {
+      skipped.push(p.title);
+      continue;
+    }
     const id = `p${++store.seq}`;
     const stored: Proposal = {
       id,
@@ -103,8 +125,9 @@ export function registerProposals(store: ProposalStore, list: ProposalInput[], n
       ...(p.kind !== undefined ? { kind: p.kind } : {}),
     };
     store.proposals.set(id, stored);
-    return toClient(stored);
-  });
+    cards.push(toClient(stored));
+  }
+  return { cards, skipped };
 }
 
 export function toClient(p: Proposal): ClientProposal {

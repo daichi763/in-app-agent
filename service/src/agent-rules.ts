@@ -68,7 +68,10 @@ export async function runRulesTurn(ctx: {
       .filter((i) => !kinds.has(i.id) && !i.suggested_actions.some((a) => !BUILTIN.has(a.action) && jobs.has(job(a.action, a.params))))
       .slice(0, LIMITS.proposals);
   };
-  const show = (items: AttentionItem[]) => emit({ type: "proposals", proposals: registerProposals(store, items.map(toProposal), Date.now()) });
+  const show = (items: AttentionItem[]) => {
+    const { cards } = registerProposals(store, items.map(toProposal), Date.now());
+    if (cards.length) emit({ type: "proposals", proposals: cards });
+  };
 
   switch (trigger.kind) {
     case "login": {

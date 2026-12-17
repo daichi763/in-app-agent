@@ -119,3 +119,11 @@ it("after a result that did not go through, rules do not say 「反映しまし�
   const r0 = await run({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "すでに処理済みでした。", ok: false }, [], store);
   expect(r0.text).toBe("確認しました。対応事項は以上です。お疲れさまでした。");
 });
+
+it("sends no empty proposals event when every new card is a duplicate", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [tc], store);
+  store.proposals.get("p1")!.status = "dismissed"; // closed during this login (store.logins unchanged)
+  const again = await run({ kind: "login", page: "dashboard" }, [tc], store);
+  expect(again.events.filter((e) => e.type === "proposals")).toEqual([]);
+});

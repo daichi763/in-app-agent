@@ -61,8 +61,10 @@ export type Proposal = {
   options: ProposalOption[];
   status: "open" | "done" | "dismissed";
   createdAt: number;
-  /** Attention item id this proposal came from, when known. */
+  /** Attention item id this proposal came from, when known (the AI sends it as source_id). */
   kind?: string;
+  /** The room's login count when the card was closed: a closed item stays away until the next login. */
+  closedAtLogin?: number;
 };
 export type ClientProposal = {
   id: string;
