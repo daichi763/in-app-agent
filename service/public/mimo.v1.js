@@ -549,7 +549,8 @@
 
   // ---------- 操作 ----------
   async function choose(p, o, opts) {
-    const buttons = opts.querySelectorAll("button");
+    // 処理中は「後で」「断る」も押せないようにする（カードのボタンすべて）
+    const buttons = (opts.closest(".agent-card") ?? opts).querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
     const enable = () => buttons.forEach((b) => (b.disabled = false));
     let res;
@@ -640,6 +641,12 @@
     wakeTimer = setTimeout(wake, delay);
   }
   async function wake() {
+    // 付き添いの途中・応答中は割り込まない（終わってから知らせる）
+    if (busy || mode === "guide") {
+      wakeAt = Date.now() + 1500;
+      wakeTimer = setTimeout(wake, 1500);
+      return;
+    }
     wakeTimer = null;
     wakeAt = 0;
     let s;
@@ -655,15 +662,20 @@
     if (back.length) {
       if (!queue.length) batch = { total: 0, done: 0 };
       batch.total += enqueue(back, mode === "active");
-      for (const c of back) addMsg(`後回しにしていた「${c.title}」の時間です。`);
-      if (mode === "home") {
-        showPeek(`後回しにしていた「${back[0].title}」の時間です。`);
+      // 「後回しにしていた」と言うのは、サービスが「後で」から戻ったと印を付けたカードだけ
+      const woke = new Set(s.woke ?? []);
+      const announced = back.filter((c) => woke.has(c.id));
+      for (const c of announced) addMsg(`後回しにしていた「${c.title}」の時間です。`);
+      if (mode === "home" && announced.length) {
+        showPeek(`後回しにしていた「${announced[0].title}」の時間です。`);
         mascot.once("notify");
         setTimeout(hidePeek, 7000);
-      } else if (mode === "active" && !ui.cardSlot.firstChild) {
+      } else if (mode === "active" && !leaving && !ui.cardSlot.firstChild) {
+        // 右上の「後で」で隅へ戻る途中なら、そのまま戻す（カードは隅の数字で知らせる）
         clearTimeout(closeTimer);
         renderCard();
       }
+      renderProgress();
       updateBadge();
     }
     scheduleWake(s.wakeIn);
@@ -714,7 +726,13 @@
 
   async function turn(trigger, { quietUnlessContent = false } = {}) {
     busy = true;
-    clearReplies();
+    // 前の答えボタンは、ミモが新しく何か言ったときに消す（黙って終わる知らせでは残す）
+    let repliesCleared = false;
+    const clearOldReplies = () => {
+      if (!repliesCleared) clearReplies();
+      repliesCleared = true;
+    };
+    let repliesToShow = null; // 答えボタンは、話し終えてから最後の発言の下に出す
     ui.send.disabled = true;
     ui.char.classList.add("thinking");
     currentMsg = null;
@@ -739,6 +757,7 @@
         if (e.type === "mode") ui.mode.textContent = e.mode === "live" ? "AI" : "簡易";
         if (e.type === "status" && mode === "active") showTyping(e.text);
         if (e.type === "text") {
+          clearOldReplies();
           await ensureOpen();
           hideTyping();
           ui.char.classList.remove("thinking");
@@ -753,6 +772,7 @@
           if (mode === "home") showPeek(peekText);
         }
         if (e.type === "proposals") {
+          clearOldReplies();
           const wasShowing = mode === "active";
           await ensureOpen();
           if (!queue.length) batch = { total: 0, done: 0 };
@@ -765,15 +785,15 @@
         if (e.type === "budget") budgetNotice(e.level, e.upgradeUrl);
         if (e.type === "guide") guideToRun = e.guide;
         if (e.type === "replies") {
-          hideTyping();
-          showReplies(e.replies);
-          currentMsg = null;
+          clearOldReplies();
+          repliesToShow = e.replies;
         }
       });
     } catch {
       addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
     } finally {
       hideTyping();
+      if (repliesToShow) showReplies(repliesToShow);
       saveLog(); // 流し込んだ文は、流し終えてから残す
       busy = false;
       ui.send.disabled = false;

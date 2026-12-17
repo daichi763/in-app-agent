@@ -64,7 +64,7 @@ async function check(name, fn) {
   } catch (e) {
     results.push([false, name]);
     console.log(`  ✗ ${name}\n      ${String(e.message).split("\n")[0]}`);
-    throw e;
+    // 続けて残りも確かめ、最後にまとめて失敗にする
   }
 }
 function expect(cond, msg) {
@@ -100,7 +100,10 @@ async function main() {
       await aside("later");
       await waitLog(`「${later}」は3時間後にもう一度お知らせします。`);
       expect((await title()) !== later, "後でにしたカードがまだ出ている");
+      const denom = async () => Number(((await page.locator(".agent-progress").innerText()).split("/")[1] || "0").trim());
+      const before = await denom();
       await waitLog(`後回しにしていた「${later}」の時間です。`, page, 10000);
+      expect((await denom()) === before + 1, `戻ったあとの進み具合: ${await page.locator(".agent-progress").innerText()}（前は /${before}）`);
     });
 
     await check("3. 新しくログインし直しても、断ったカードは出ない", async () => {
@@ -177,7 +180,135 @@ async function main() {
       }
     });
 
+    // 新しく開いて、あいさつとカードが出るまで待つ
+    const fresh = async (opts = {}) => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const p = await ctx.newPage();
+      p.on("pageerror", (e) => pageErrors.push(e.message));
+      if (opts.before) await opts.before(p);
+      await p.goto(APP);
+      await waitLog("おはようございます", p);
+      await p.locator(".agent-card-title").waitFor();
+      return { ctx, p };
+    };
+
+    await check("6. 別の場所で増えたカードは「後回しにしていた」と言わない", async () => {
+      const { ctx, p } = await fresh();
+      try {
+        const t = await title(p);
+        await p.locator('.agent-card-aside [data-aside="later"]').click();
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`, p);
+        await p.route(`${SERVICE}/v1/state`, async (route) => {
+          if (route.request().method() !== "GET") return route.continue();
+          const res = await route.fetch();
+          const body = await res.json();
+          body.openProposals.push({ id: "pZ9", title: "よそのカード", summary: "別のタブで出たカード", priority: "low", options: [] });
+          await route.fulfill({ response: res, json: body });
+        });
+        await waitLog(`後回しにしていた「${t}」の時間です。`, p, 10000);
+        expect(!(await log(p)).includes("後回しにしていた「よそのカード」"), "よそのカードまで「後回しにしていた」と言った");
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await check("7. 選択肢の処理中は「後で」「断る」も押せない", async () => {
+      const { ctx, p } = await fresh();
+      try {
+        await p.route(`${SERVICE}/v1/choose`, async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          await sleep(2000);
+          await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": APP }, json: { ok: true, kind: "navigate", page: "dashboard", proposalTitle: "x", optionLabel: "y", remaining: 1, open: true } });
+        });
+        await p.locator(".agent-options button").first().click();
+        await sleep(300);
+        const states = await p.$$eval(".agent-card-aside button", (bs) => bs.map((b) => b.disabled));
+        expect(states.length === 2 && states.every(Boolean), `処理中の「後で」「断る」: ${JSON.stringify(states)}`);
+        await p.waitForFunction(() => [...document.querySelectorAll(".agent-card-aside button")].every((b) => !b.disabled), null, { timeout: 5000 });
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await check("8. 案内の途中に時間が来たカードは、案内が終わってから隅で知らせる", async () => {
+      const { ctx, p } = await fresh();
+      try {
+        const t = await title(p);
+        await p.locator('.agent-card-aside [data-aside="later"]').click();
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`, p);
+        await p.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+        await p.locator(".agent-input input").fill("打刻修正はどうやって承認しますか？");
+        await p.locator(".agent-input button").click();
+        await p.locator(".agent-guide:not([hidden])").waitFor({ timeout: 10000 });
+        await sleep(6000);
+        expect(!(await log(p)).includes(`後回しにしていた「${t}」`), "案内の途中で知らせた");
+        await p.locator(".agent-guide-stop").click();
+        await p.waitForFunction((x) => document.querySelector(".agent-peek.show")?.textContent.includes(x), `後回しにしていた「${t}」`, { timeout: 6000 });
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await check("9. 答えボタンは最後の発言の下に出て、黙って終わる知らせでは消えない", async () => {
+      const { ctx, p } = await fresh();
+      let events = 0;
+      try {
+        await p.route(`${SERVICE}/v1/turn`, async (route) => {
+          const req = route.request();
+          if (req.method() !== "POST") return route.continue();
+          const trigger = JSON.parse(req.postData() || "{}").trigger;
+          let out;
+          if (trigger?.kind === "user_message") out = [{ type: "mode", mode: "live" }, { type: "text", text: "どの申請ですか？" }, { type: "replies", replies: ["Aさんの申請", "全部見せて"] }, { type: "text", text: "（名前でも結構です）" }, { type: "done" }];
+          else if (trigger?.kind === "external_event") (events++, (out = [{ type: "mode", mode: "live" }, { type: "silent" }, { type: "done" }]));
+          else return route.continue();
+          await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream", "Access-Control-Allow-Origin": APP }, body: out.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") });
+        });
+        await p.waitForFunction(() => !document.querySelector(".agent-input button")?.disabled);
+        await p.locator(".agent-input input").fill("承認したい");
+        await p.locator(".agent-input button").click();
+        await waitLog("（名前でも結構です）", p);
+        await p.locator(".agent-reply").first().waitFor({ timeout: 5000 });
+        const last = await p.evaluate(() => document.querySelector(".agent-log").lastElementChild?.className);
+        expect(last === "agent-replies", `ログの最後: ${last}`);
+        await p.locator('[data-sim="new_correction"]').click();
+        await p.waitForFunction(() => true, null, { timeout: 100 });
+        for (let i = 0; i < 50 && !events; i++) await sleep(200);
+        expect(events > 0, "出来事の知らせが来なかった");
+        await sleep(1000);
+        expect((await p.locator(".agent-reply").count()) === 2, `黙って終わる知らせのあとの答えボタン: ${await p.locator(".agent-reply").count()} 個`);
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await check("10. 右上の「後で」で隅へ戻る途中にカードが戻っても、隅へ戻る", async () => {
+      const { ctx, p } = await fresh();
+      try {
+        // 最後の1枚まで断る（「1 / N」の N に届いたら最後）
+        for (let i = 0; i < 10; i++) {
+          const prog = (await p.locator(".agent-progress").innerText()).split("/").map((x) => Number(x.trim()));
+          if (prog.length < 2 || prog[0] >= prog[1]) break;
+          const t = await title(p);
+          await p.locator('.agent-card-aside [data-aside="decline"]').click();
+          await waitLog(`「${t}」はもう出しません`, p);
+          await p.waitForFunction((x) => document.querySelector(".agent-card-title")?.textContent !== x, t, { timeout: 5000 });
+        }
+        const t = await title(p);
+        await p.locator('.agent-card-aside [data-aside="later"]').click();
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`, p);
+        await p.hover(".agent-log");
+        await sleep(3700);
+        await p.locator(".agent-later").click();
+        await sleep(4000);
+        expect(!(await p.locator(".agent-panel.open").count()), "隅へ戻らずパネルが開いたまま");
+      } finally {
+        await ctx.close();
+      }
+    });
+
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);
+    const failed = results.filter(([ok]) => !ok).map(([, n]) => n);
+    expect(!failed.length, `${failed.length} 件失敗: ${failed.join(" / ")}`);
   } catch (e) {
     if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT }).catch(() => {});
     throw e;
