@@ -13,6 +13,8 @@ const VIEW = { width: 1280, height: 800 };
 const MAX_SHOT_HEIGHT = 2400;
 const LOGIN_WAIT_MS = 15_000;
 const PAGE_WAIT_MS = 10_000;
+// A page with a live connection (the widget, a chat) never goes network-idle: wait only a little for it.
+const IDLE_WAIT_MS = 2_000;
 const USER_FIELD =
   'input[type=email], input[autocomplete=username], input[name*=id i], input[name*=user i], input[name*=login i], input[type=text]';
 const SUBMIT = "button[type=submit], input[type=submit]";
@@ -35,9 +37,15 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
   let browser: Browser | null = null;
   let page: Page | null = null;
   const base = app.base_url.replace(/\/$/, "");
+  const docOf = (u: URL) => u.origin + u.pathname + u.search;
   const open = async (path: string) => {
-    await page!.goto(new URL(path, base + "/").toString(), { waitUntil: "load", timeout: PAGE_WAIT_MS });
-    await page!.waitForLoadState("networkidle", { timeout: PAGE_WAIT_MS }).catch(() => {});
+    const to = new URL(path, base + "/");
+    const from = page!.url();
+    await page!.goto(to.toString(), { waitUntil: "load", timeout: PAGE_WAIT_MS });
+    // Moving only the #part keeps the same document, and an app that reads its page from the address only on load
+    // would still show the old screen: load it again.
+    if (URL.canParse(from) && docOf(new URL(from)) === docOf(to)) await page!.reload({ waitUntil: "load", timeout: PAGE_WAIT_MS });
+    await page!.waitForLoadState("networkidle", { timeout: IDLE_WAIT_MS }).catch(() => {});
   };
   return {
     async open() {
@@ -58,7 +66,7 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
         const moved = page.waitForURL((u) => u.toString() !== account.login_url, { timeout: LOGIN_WAIT_MS }).catch(() => {});
         await page.locator(f.submit || SUBMIT).locator("visible=true").first().click({ timeout: LOGIN_WAIT_MS });
         await moved;
-        await page.waitForLoadState("networkidle", { timeout: PAGE_WAIT_MS }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: IDLE_WAIT_MS }).catch(() => {});
       } catch (e) {
         console.error("[mimo] login:", (e as Error).message);
         throw new LearnError("login_failed", LEARN_TEXT.loginFailed);
@@ -74,7 +82,8 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
     },
     async scan(path) {
       await open(path);
-      const scan = (await page!.evaluate(`(${scanPage.toString()})()`)) as Awaited<ReturnType<LearnPort["scan"]>>["scan"];
+      // The bundler may wrap inner functions in __name(...) (keepNames); the page has no such helper, so give it a no-op one.
+      const scan = (await page!.evaluate(`(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`)) as Awaited<ReturnType<LearnPort["scan"]>>["scan"];
       const full = Number(await page!.evaluate("document.documentElement.scrollHeight")) || VIEW.height;
       const height = Math.max(1, Math.min(full, MAX_SHOT_HEIGHT));
       const jpeg = await page!.screenshot({ type: "jpeg", quality: 60, fullPage: true, clip: { x: 0, y: 0, width: VIEW.width, height } });

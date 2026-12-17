@@ -1,0 +1,16 @@
+{
+  "targets": [
+    { "id": "learned.reports.remind", "page": "reports", "label": "リマインドボタン", "description": "日報が未提出の人の行にあるボタン", "kind": "scope", "locator": { "role": "button", "name": "リマインド", "near": "操作" } },
+    { "id": "learned.employees.ghost", "page": "employees", "label": "ないボタン", "description": "画面にないボタン", "kind": "one", "locator": { "role": "button", "name": "ないボタン" } }
+  ],
+  "guides": [
+    {
+      "id": "learned_remind", "title": "（学習）日報のリマインドを送る", "phrases": ["学習した催促のしかた"], "related_action": "send_report_reminders",
+      "steps": [{ "page": "reports", "target": "learned.reports.remind", "say": "未提出の人の行の［リマインド］を押します", "advance": "click" }]
+    },
+    {
+      "id": "learned_ghost", "title": "（学習）ない場所", "phrases": ["学習したない場所"], "related_action": null,
+      "steps": [{ "page": "employees", "target": "learned.employees.ghost", "say": "ここを押します", "advance": "click" }]
+    }
+  ]
+}
