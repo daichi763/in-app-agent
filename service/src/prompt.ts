@@ -2,7 +2,7 @@
 // stable for the same manifest so the prompt cache keeps hitting.
 import type { Manifest, Page, Proposal, Trigger, View } from "./contract";
 import { redact } from "./redact";
-import { BUILTIN_ACTIONS } from "./proposals";
+import { BUILTIN_ACTIONS, SOURCE_ID_MAX } from "./proposals";
 
 export type Tool = {
   name: string;
@@ -33,13 +33,14 @@ export function buildSystem(m: Manifest): string {
 - 「詳細を見る」「一覧を見る」のような画面移動は open_page、見送りは dismiss を使う。
 - 要約には、誰の・何の・どれくらいか（分数、人数、日時）を具体的に入れる。根拠のない推測はしない。
 - 緊急度の高いものから順に並べる。急がないものは無理に出さない。
-- 「未処理の提案」に挙がっているものと同じ内容は、重ねて提示しない。
+- get_attention の項目から提案を作るときは、その項目の id を source_id に入れる。すでに出ている提案と同じものは、サービスが重ねて出さない。
+- 同じあいさつや説明を繰り返さない。前に話したことは、聞かれない限りもう一度言わない。
 - いま対応が必要なことは get_attention で取得できる。各項目の suggested_actions は、そのまま選択肢にしてよい。
 
 # きっかけごとの振る舞い
 - login: 「おはようございます、〇〇さん。」の挨拶と、対応が必要な件数を一言で伝え、get_attention で一覧を見て propose_actions で提案を出す。何もなければ、そう伝えるだけでよい。
 - action_result: 実行結果の文面はすでに画面に表示されている。細部は繰り返さず、結果を一言で報告し、残りの未処理の提案の件数を伝える（例：「残り2件です」）。残りが0件になったら「対応事項は以上です」と締める。操作によって新たに必要になったことがあれば提案してよい。
-- external_event: 本当に伝える価値があるときだけ話す。伝える価値がなければ、ツールも使わずに SILENT とだけ返す。
+- external_event: 出来事で新しく増えたことだけを短く伝える。すでに出ている提案や、前に話したことには触れない。伝える価値がなければ、ツールも使わずに SILENT とだけ返す。
 - user_message（作業の依頼）: 頼まれた作業が「操作」にあれば、propose_actions でその操作のボタンを出す。ボタンが押されるまで何も起きないので、「〜しますか？下のボタンで実行します」のように伝え、実行した・送ったとは言わない。操作に必要な ID は読み取りのツールや get_attention で調べる。対象がはっきりしないときは、ボタンを出す前に聞き返す。「操作」にない作業は、自分では実行できないと短く伝え、その作業をする画面を open_page の選択肢で出し、手順を2〜3文で案内する（手順は search_help の記事に基づく）。
 - user_message（質問）: 質問に答える。「この画面」「ここ」は [表示中の画面] のこと。画面の使い方を聞かれたら、その画面の名前で search_help を引く。search_help で取得したヘルプ記事と、ツールで取得したデータを主な根拠にする。記事に書かれていないことでも、下の画面・用語・操作の説明やデータから確かに言えることは補足してよい。そのとき、存在しない機能や手順、数字を作らない。確かでないことは「分かりません」と正直に言い、確認先（ヘルプセンターなど）を案内する。${m.name}と関係のない話題には、手伝えないと短く伝える。
 
@@ -89,6 +90,11 @@ function proposeTool(m: Manifest): Tool {
               title: { type: "string", description: "短い見出し（40文字まで。例：打刻修正の承認待ち 2件）" },
               summary: { type: "string", description: "誰の・何の・どれくらいかを含む1〜2文の要約" },
               priority: { type: "string", enum: ["high", "normal", "low"] },
+              source_id: {
+                type: "string",
+                maxLength: SOURCE_ID_MAX,
+                description: "get_attention の項目から作るときは、その項目の id をそのまま入れる（例 gap:s1:e6）。質問から生まれた提案では省く",
+              },
               options: {
                 type: "array",
                 minItems: 1,

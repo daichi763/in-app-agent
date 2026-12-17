@@ -105,3 +105,18 @@ it("tells the model when a pressed action did not go through", () => {
   expect(failed).toContain("実行結果（うまくいきませんでした）: すでに処理済みでした。");
   expect(describeTrigger({ kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "送りました。" }, ctx)).toContain("実行結果: 送りました。");
 });
+
+it("propose_actions takes an optional source_id", () => {
+  const t = buildTools(M, { short: false }).find((x) => x.name === "propose_actions")!;
+  const item = (t.input_schema as any).properties.proposals.items;
+  expect(item.properties.source_id).toMatchObject({ type: "string", maxLength: 100 });
+  expect(item.required).not.toContain("source_id");
+});
+
+it("tells the AI to fill source_id, not to repeat itself, and to speak only of new things on events", () => {
+  const s = buildSystem(M);
+  expect(s).toContain("source_id");
+  expect(s).toContain("同じあいさつや説明を繰り返さない");
+  expect(s).toContain("新しく増えたことだけ");
+  expect(s).not.toContain("「未処理の提案」に挙がっているものと同じ内容は、重ねて提示しない。");
+});
