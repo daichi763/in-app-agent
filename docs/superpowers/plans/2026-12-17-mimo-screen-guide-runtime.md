@@ -429,6 +429,8 @@
   3. 割合が 0.8 以上で、組みが 2 つ以上あるものを「合う」とする。
   4. 合うものの中で、割合が最も高い手順を返す。同じ割合なら `id` 順で先のもの。
 
+  この照らし合わせは、AI なしで動くとき（月の上限に達した・キーがない）だけに使う。ひらがなだけの質問や、言い回しが大きく違う質問には合わないことがある。AI につながっているときは AI が意味を読んで選ぶので、影響しない（利用者の確認、2026-12-17）。
+
   - **カード:** `agent-live.ts` と `agent-rules.ts` は、`registerProposals` に `guideFor: (a) => guideForAction(set, a)?.id` を渡す。
   - **`/v1/choose`:** `MimoSession.choose` は、`guide` の選択肢のとき `cachedManifest` → `loadGuideSet` で、いまの `GuideSet` を作る。
 
