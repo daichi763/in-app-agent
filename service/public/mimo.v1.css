@@ -84,6 +84,15 @@
 .agent-options button.primary { background: var(--agent-accent); border-color: var(--agent-accent); color: #fff; }
 .agent-options button.primary:hover:not(:disabled) { background: #2f5fe0; }
 .agent-options button:disabled { opacity: .55; cursor: default; }
+/* カードごとの「後で」「断る」: 目立たない文字ボタン */
+.agent-card-aside { display: flex; justify-content: flex-end; gap: 12px; margin-top: 6px; }
+.agent-card-aside button { border: 0; background: none; padding: 2px 0; color: #6b7385; font-size: 12px; cursor: pointer; }
+.agent-card-aside button:hover:not(:disabled) { color: #1f2430; text-decoration: underline; }
+.agent-card-aside button:disabled { opacity: .55; cursor: default; }
+/* 答えの候補 */
+.agent-replies { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-reply { border: 1px solid var(--agent-accent); background: #fff; color: var(--agent-accent); border-radius: 999px; padding: 4px 12px; font-size: 12.8px; cursor: pointer; }
+.agent-reply:hover { background: #eaf0ff; }
 
 .agent-input { display: flex; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid #f0f1f3; margin-top: 6px; }
 .agent-input input { flex: 1; min-width: 0; border: 1px solid #dde1e7; border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 13px; }

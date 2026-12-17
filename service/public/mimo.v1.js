@@ -504,7 +504,18 @@
       d.textContent = `${o.label}：「${o.detail}」`;
       return d;
     });
-    card.append(title, summary, ...details, opts);
+    // 1件ずつの「後で」「断る」。アプリのデータは変えず、AI も呼ばない。
+    const aside = document.createElement("div");
+    aside.className = "agent-card-aside";
+    for (const [how, label] of [["later", "後で"], ["decline", "断る"]]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.aside = how;
+      b.textContent = label;
+      b.addEventListener("click", () => setAside(p, how, card));
+      aside.append(b);
+    }
+    card.append(title, summary, ...details, opts, aside);
     if (mode === "active" && pointedAt !== p.id) {
       pointedAt = p.id;
       mascot.once("point", { wait: true });
@@ -587,6 +598,100 @@
     turn({ kind: "action_result", proposalTitle: res.proposalTitle, optionLabel: res.optionLabel, result: res.message, ok: res.ok });
   }
 
+  // 「後で」（3時間後にまた出す）・「断る」（中身が変わるまで出さない）
+  async function setAside(p, how, card) {
+    const buttons = card.querySelectorAll("button");
+    buttons.forEach((b) => (b.disabled = true));
+    let res;
+    try {
+      const r = await api("/v1/defer", { proposalId: p.id, how });
+      res = await r.json();
+      if (r.status === 404 || r.status === 409) {
+        addMsg(res.message ?? "この提案はすでに処理済みです。", "notice");
+        queue = queue.filter((q) => q.id !== p.id);
+        renderCard();
+        return;
+      }
+      if (!r.ok) throw new Error(`defer ${r.status}`);
+    } catch {
+      addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
+      buttons.forEach((b) => (b.disabled = false));
+      return;
+    }
+    addMsg(res.message);
+    queue = queue.filter((q) => q.id !== p.id);
+    batch.done++;
+    renderCard();
+    scheduleWake(res.wakeAt);
+    if (mode === "active" && !queue.length && !busy) scheduleClose(3500);
+  }
+
+  // 「後で」にしたカードは、時間が来たら読み直して戻す。タイマーは1本だけ。
+  let wakeTimer = null;
+  let wakeAt = 0;
+  function scheduleWake(at) {
+    if (!at || (wakeTimer && wakeAt <= at)) return;
+    clearTimeout(wakeTimer);
+    wakeAt = at;
+    // setTimeout は約24日までしか待てない
+    wakeTimer = setTimeout(wake, Math.min(Math.max(at - Date.now(), 0) + 500, 2 ** 31 - 1));
+  }
+  async function wake() {
+    wakeTimer = null;
+    wakeAt = 0;
+    let s;
+    try {
+      const r = await api("/v1/state");
+      if (!r.ok) throw new Error(`state ${r.status}`);
+      s = await r.json();
+    } catch {
+      return void scheduleWake(Date.now() + 60_000); // 少し待って読み直す
+    }
+    const known = new Set(queue.map((q) => q.id));
+    const back = (s.openProposals ?? []).filter((c) => !known.has(c.id));
+    if (back.length) {
+      if (!queue.length) batch = { total: 0, done: 0 };
+      batch.total += enqueue(back, mode === "active");
+      for (const c of back) addMsg(`後回しにしていた「${c.title}」の時間です。`);
+      if (mode === "home") {
+        showPeek(`後回しにしていた「${back[0].title}」の時間です。`);
+        mascot.once("notify");
+        setTimeout(hidePeek, 7000);
+      } else if (mode === "active" && !ui.cardSlot.firstChild) {
+        clearTimeout(closeTimer);
+        renderCard();
+      }
+      updateBadge();
+    }
+    scheduleWake(s.wakeAt);
+  }
+
+  // ---------- 答えの候補 ----------
+  function clearReplies() {
+    ui.log.querySelectorAll(".agent-replies").forEach((el) => el.remove());
+  }
+  function showReplies(replies) {
+    clearReplies();
+    const row = document.createElement("div");
+    row.className = "agent-replies";
+    for (const text of replies) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agent-reply";
+      b.textContent = text;
+      b.addEventListener("click", () => sendUser(text));
+      row.append(b);
+    }
+    grow(() => ui.log.append(row));
+  }
+  // 利用者の発言を送る（入力欄からも、答えの候補からも）
+  function sendUser(text) {
+    if (!text || busy) return;
+    clearReplies();
+    addMsg(text, "user");
+    turn({ kind: "user_message", text });
+  }
+
   // サービスの SSE を読みながら表示する
   async function readSse(body, onEvent) {
     const reader = body.pipeThrough(new TextDecoderStream()).getReader();
@@ -606,6 +711,7 @@
 
   async function turn(trigger, { quietUnlessContent = false } = {}) {
     busy = true;
+    clearReplies();
     ui.send.disabled = true;
     ui.char.classList.add("thinking");
     currentMsg = null;
@@ -655,6 +761,11 @@
         if (e.type === "notice" || e.type === "error") addMsg(e.text, "notice");
         if (e.type === "budget") budgetNotice(e.level, e.upgradeUrl);
         if (e.type === "guide") guideToRun = e.guide;
+        if (e.type === "replies") {
+          hideTyping();
+          showReplies(e.replies);
+          currentMsg = null;
+        }
       });
     } catch {
       addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
@@ -1021,8 +1132,7 @@
     const text = ui.input.value.trim();
     if (!text || busy) return;
     ui.input.value = "";
-    addMsg(text, "user");
-    turn({ kind: "user_message", text });
+    sendUser(text);
   });
 
   // ---------- 起動 ----------
@@ -1035,6 +1145,7 @@
         enqueue(s.openProposals ?? [], false);
         batch = { total: queue.length, done: 0 };
         updateBadge();
+        scheduleWake(s.wakeAt);
       }
     } catch {
       // 次のきっかけで取り戻す
