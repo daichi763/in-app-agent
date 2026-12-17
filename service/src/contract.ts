@@ -67,6 +67,8 @@ export type Proposal = {
   kind?: string;
   /** The room's login count when the card was closed: a closed item stays away until the next login. */
   closedAtLogin?: number;
+  /** 「後で」: the card stays open but is not shown until this time. */
+  snoozedUntil?: number;
 };
 export type ClientProposal = {
   id: string;
@@ -97,6 +99,8 @@ export interface Env {
   ASSETS: Fetcher;
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
+  /** How long 「後で」 hides a card, in ms (tests shorten it). Unset: 3 hours. */
+  SNOOZE_MS?: string;
   /** Bearer token for the admin screen (/admin/). Unset: the admin API is off. */
   ADMIN_TOKEN?: string;
   AGENT_MODE?: "live" | "rules";

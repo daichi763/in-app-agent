@@ -5,7 +5,7 @@ import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort
 import { anthropicDriver, openaiDriver, type OpenAIClient, type OpenAIResponse } from "../src/drivers";
 import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
-import type { ProposalStore } from "../src/proposals";
+import { declineProposal, type ProposalStore } from "../src/proposals";
 import { GUIDES as set, M } from "./fixtures";
 import type { GuideSet } from "../src/guides";
 
@@ -364,7 +364,7 @@ it("after a dismiss, the user's own request gets the card again", async () => {
   const session = { messages: [], notes: [], store: { seq: 0, proposals: new Map(), logins: 1 } as ProposalStore };
   const withId = (id: string) => use(id, "propose_actions", { proposals: [{ title: "日報未提出 1名", summary: "鈴木さん", priority: "low", source_id: "rep:e1", options: [{ label: "リマインドを送る", action: "send_report_reminders", params: { employee_ids: ["e1"] } }] }] });
   await turn({ kind: "login", page: "dashboard" }, [msg([withId("t1")], "tool_use"), msg([text("1件あります。")], "end_turn")], { session });
-  Object.assign(session.store.proposals.get("p1")!, { status: "dismissed", closedAtLogin: 1 });
+  declineProposal(session.store, session.store.proposals.get("p1")!, undefined, Date.now());
   const ev = await turn({ kind: "external_event", text: "日報の締め切り" }, [msg([withId("t2")], "tool_use", "claude-haiku-5-5"), msg([text("SILENT")], "end_turn", "claude-haiku-5-5")], { session });
   expect(ev.events.filter((e) => e.type === "proposals")).toEqual([]);
   const asked = await turn({ kind: "user_message", text: "やっぱりリマインドしたい" }, [msg([withId("t3")], "tool_use"), msg([text("こちらです。")], "end_turn")], { session });

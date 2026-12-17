@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { openProposals, registerProposals, toClient, validateProposals, type ProposalStore } from "../src/proposals";
+import type { AttentionList } from "../src/contract";
+import {
+  declineProposal, factsKey, nextWake, openProposals, registerProposals, snoozeProposal, SNOOZE_MS, toClient, validateProposals,
+  visibleProposals, withoutSetAside, type ProposalStore,
+} from "../src/proposals";
 import { M } from "./fixtures";
 
 const o = { label: "承認する", action: "approve_time_corrections", params: { record_ids: ["tc1"] } };
@@ -106,7 +110,7 @@ describe("duplicates", () => {
   it("blocks a closed source_id until the next login", () => {
     store.logins = 1;
     registerProposals(store, [{ ...base, kind: "k1" }], 11);
-    Object.assign(store.proposals.get("p1")!, { status: "dismissed", closedAtLogin: 1 });
+    Object.assign(store.proposals.get("p1")!, { status: "done", closedAtLogin: 1 });
     expect(registerProposals(store, [{ ...base, kind: "k1" }], 13).cards).toEqual([]);
     store.logins = 2;
     expect(registerProposals(store, [{ ...base, kind: "k1" }], 21).cards).toHaveLength(1);
@@ -131,7 +135,7 @@ it("a user's own request may bring back a card closed in this login (allowClosed
   const store: ProposalStore = { seq: 0, proposals: new Map(), logins: 1 };
   const base = { ...okList[0], kind: "k1" };
   registerProposals(store, [base], 1);
-  Object.assign(store.proposals.get("p1")!, { status: "dismissed", closedAtLogin: 1 });
+  Object.assign(store.proposals.get("p1")!, { status: "done", closedAtLogin: 1 });
   expect(registerProposals(store, [base], 2).cards).toEqual([]);
   expect(registerProposals(store, [base], 3, { allowClosed: true }).cards).toHaveLength(1);
   expect(registerProposals(store, [base], 4, { allowClosed: true }).cards).toEqual([]);
@@ -143,11 +147,82 @@ it("adds 「自分で操作する」 when a guide covers one of the actions and 
   const { cards: [c] } = registerProposals(store, okList, 1, { guideFor }); // 2 options
   expect(c.options.at(-1)).toEqual({ id: "p1o3", label: "自分で操作する", action: "guide" });
   expect(store.proposals.get("p1")!.options.at(-1)!.guide).toBe("send_reminder");
-  const full = registerProposals(store, [{ ...okList[0], title: "三択", options: [...okList[0].options, { label: "見送る", action: "dismiss" }] }], 2, { guideFor });
+  const full = registerProposals(store, [{ ...okList[0], title: "三択", options: [...okList[0].options, { label: "詳細", action: "open_page", page: "reports" }] }], 2, { guideFor });
   expect(full.cards[0].options).toHaveLength(3); // no room
   const none = registerProposals(store, [{ ...okList[0], title: "手順なし" }], 3, { guideFor: () => undefined });
   expect(none.cards[0].options.map((x) => x.action)).toEqual(["send_report_reminders", "open_page"]);
   // open_page and dismiss never look for a guide
   const nav = registerProposals(store, [{ title: "画面だけ", summary: "s", priority: "low", options: [{ label: "開く", action: "open_page", page: "reports" }] }], 4, { guideFor: () => "x" });
   expect(nav.cards[0].options).toHaveLength(1);
+});
+
+describe("later and decline", () => {
+  const input = (kind = "rep:e1", title = "日報未提出 1名") => ({ title, summary: "s", priority: "low" as const, options: [{ label: "x", action: "open_page", page: "reports" }], kind });
+  const card = (store: ProposalStore, kind = "rep:e1") => registerProposals(store, [input(kind)], 1000).cards[0];
+  const list = (facts = "鈴木さん"): AttentionList => ({ items: [{ id: "rep:e1", kind: "reports", priority: "low", title: "日報", facts, suggested_actions: [] }], total: 1 });
+
+  it("snoozed cards are hidden until they wake, and nextWake names the time", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = card(s);
+    snoozeProposal(s.proposals.get(c.id)!, 1000, SNOOZE_MS);
+    expect(SNOOZE_MS).toBe(3 * 3_600_000);
+    expect(visibleProposals(s, 1000)).toEqual([]);
+    expect(openProposals(s)).toHaveLength(1); // still open: it keeps blocking its item
+    expect(nextWake(s, 1000)).toBe(1000 + SNOOZE_MS);
+    expect(visibleProposals(s, 1000 + SNOOZE_MS).map((p) => p.id)).toEqual([c.id]);
+    expect(nextWake(s, 1000 + SNOOZE_MS)).toBeUndefined();
+    expect(withoutSetAside(s, list(), 1000)).toEqual({ items: [], total: 0 });
+    expect(withoutSetAside(s, list(), 1000 + SNOOZE_MS).items).toHaveLength(1);
+  });
+  it("a declined item stays hidden while its facts are the same, and comes back once they change", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map(), logins: 1 };
+    const c = card(s);
+    declineProposal(s, s.proposals.get(c.id)!, "鈴木さん", 2000);
+    expect(s.proposals.get(c.id)!).toMatchObject({ status: "dismissed", closedAtLogin: 1 });
+    expect(s.declined).toEqual([{ kind: "rep:e1", facts: factsKey("鈴木さん"), at: 2000 }]);
+    expect(withoutSetAside(s, list("鈴木さん"), 3000)).toEqual({ items: [], total: 0 });
+    expect(registerProposals(s, [input()], 3000).cards).toEqual([]);
+    expect(withoutSetAside(s, list("鈴木さん・佐藤さん"), 4000).items.map((i) => i.id)).toEqual(["rep:e1"]);
+    expect(s.declined).toEqual([]);
+    expect(card(s)).toBeDefined(); // the same login: a dismissed card no longer blocks its item
+  });
+  it("a user's own request may bring back a declined item", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = card(s);
+    declineProposal(s, s.proposals.get(c.id)!, "鈴木さん", 2000);
+    expect(registerProposals(s, [input()], 3000, { allowClosed: true }).cards).toHaveLength(1);
+  });
+  it("a decline without facts hides the item whatever its facts", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = card(s);
+    declineProposal(s, s.proposals.get(c.id)!, undefined, 1);
+    expect(s.declined).toEqual([{ kind: "rep:e1", at: 1 }]);
+    expect(withoutSetAside(s, list("何でも"), 2).items).toEqual([]);
+  });
+  it("declining again replaces the item's record", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const p = s.proposals.get(card(s).id)!;
+    declineProposal(s, p, "a", 1);
+    declineProposal(s, s.proposals.get(card(s, "other").id)!, "c", 2);
+    declineProposal(s, p, "b", 3);
+    expect(s.declined).toEqual([{ kind: "other", facts: factsKey("c"), at: 2 }, { kind: "rep:e1", facts: factsKey("b"), at: 3 }]);
+  });
+  it("a card without kind is only closed", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = registerProposals(s, [{ ...input(), kind: undefined }], 1).cards[0];
+    declineProposal(s, s.proposals.get(c.id)!, "x", 2);
+    expect(s.proposals.get(c.id)!.status).toBe("dismissed");
+    expect(s.declined ?? []).toEqual([]);
+  });
+  it("dismiss options never reach a card", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const { cards } = registerProposals(s, [{ title: "t", summary: "s", priority: "low", options: [{ label: "承認する", action: "approve_time_corrections", params: {} }, { label: "見送る", action: "dismiss" }] }], 1);
+    expect(cards[0].options.map((x) => x.label)).toEqual(["承認する"]);
+    expect(cards[0].options[0].id).toBe(`${cards[0].id}o1`);
+  });
+  it("factsKey is 8 hex digits and stable", () => {
+    expect(factsKey("a")).toMatch(/^[0-9a-f]{8}$/);
+    expect(factsKey("a")).toBe(factsKey("a"));
+    expect(factsKey("a")).not.toBe(factsKey("b"));
+  });
 });
