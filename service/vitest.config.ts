@@ -9,8 +9,8 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: { bindings: { TEST_MIGRATIONS: migrations, APP_SECRET_SHIFTNOTE: "test-shiftnote-secret", TYPING_MS: "0", ADMIN_TOKEN: "test-admin-token",
-            // Tests never use real AI keys, whatever .dev.vars holds on this machine.
-            ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" } },
+            // Tests never use real AI keys or the dev learning login, whatever .dev.vars holds on this machine.
+            ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", LEARN_LOGIN_SHIFTNOTE: "" } },
       }),
     ],
     test: { setupFiles: ["./test/apply-migrations.ts"] },
