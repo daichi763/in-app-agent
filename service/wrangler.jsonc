@@ -7,10 +7,15 @@
   "durable_objects": {
     "bindings": [
       { "name": "MIMO_SESSION", "class_name": "MimoSession" },
-      { "name": "TENANT_HUB", "class_name": "TenantHub" }
+      { "name": "TENANT_HUB", "class_name": "TenantHub" },
+      { "name": "LEARNER", "class_name": "Learner" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MimoSession", "TenantHub"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["MimoSession", "TenantHub"] },
+    { "tag": "v2", "new_sqlite_classes": ["Learner"] }
+  ],
+  "browser": { "binding": "BROWSER" },
   "d1_databases": [{ "binding": "DB", "database_name": "mimo-production", "database_id": "3b01a716-d525-4f80-b030-9fbb7879df92", "migrations_dir": "migrations" }],
   "assets": { "directory": "public", "binding": "ASSETS" },
   "triggers": { "crons": ["17 3 * * *"] },

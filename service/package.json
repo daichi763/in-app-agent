@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
-    "@cfworker/json-schema": "^4.1.8"
+    "@cfworker/json-schema": "^4.1.8",
+    "@cloudflare/playwright": "^1.4.0"
   }
 }

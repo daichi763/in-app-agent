@@ -1,0 +1,106 @@
+// The learning browser: Cloudflare Browser Run driven by @cloudflare/playwright.
+// It only logs in (the one button it presses) and opens pages by address; it never presses other buttons.
+import type { AppRecord } from "./apps";
+import type { Env } from "./contract";
+import type { Target } from "./guides";
+import { LearnError } from "./learn-draft";
+import type { Box } from "./learn-merge";
+import { LEARN_TEXT, type LearnPort } from "./learn-run";
+import type { LearnAccount } from "./learn-store";
+import { scanPage } from "./scan-page.js";
+
+const VIEW = { width: 1280, height: 800 };
+const MAX_SHOT_HEIGHT = 2400;
+const LOGIN_WAIT_MS = 15_000;
+const PAGE_WAIT_MS = 10_000;
+const USER_FIELD =
+  'input[type=email], input[autocomplete=username], input[name*=id i], input[name*=user i], input[name*=login i], input[type=text]';
+const SUBMIT = "button[type=submit], input[type=submit]";
+
+let locateCache: string | null = null;
+/** The widget's own locateTarget (between the <mimo-locate> markers of mimo.v1.js), so learning and use find places the same way. */
+export async function locateSource(env: Env): Promise<string> {
+  if (locateCache) return locateCache;
+  const text = await (await env.ASSETS.fetch("https://assets/mimo.v1.js")).text();
+  const m = text.match(/\/\/ <mimo-locate>\n([\s\S]*?)\/\/ <\/mimo-locate>/);
+  if (!m) throw new Error("mimo.v1.js has no <mimo-locate> block");
+  locateCache = m[1];
+  return locateCache;
+}
+
+type Page = import("@cloudflare/playwright").Page;
+type Browser = import("@cloudflare/playwright").Browser;
+
+export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, creds: { id: string; password: string }): LearnPort {
+  let browser: Browser | null = null;
+  let page: Page | null = null;
+  const base = app.base_url.replace(/\/$/, "");
+  const open = async (path: string) => {
+    await page!.goto(new URL(path, base + "/").toString(), { waitUntil: "load", timeout: PAGE_WAIT_MS });
+    await page!.waitForLoadState("networkidle", { timeout: PAGE_WAIT_MS }).catch(() => {});
+  };
+  return {
+    async open() {
+      if (!env.BROWSER) throw new LearnError("no_browser", LEARN_TEXT.noBrowser);
+      try {
+        const { launch } = await import("@cloudflare/playwright");
+        browser = await launch(env.BROWSER as never);
+        page = await browser.newPage({ viewport: VIEW });
+      } catch (e) {
+        console.error("[mimo] browser:", (e as Error).message);
+        throw new LearnError("no_browser", LEARN_TEXT.noBrowser);
+      }
+      const f = account.login_fields ?? {};
+      try {
+        await page.goto(account.login_url, { waitUntil: "load", timeout: LOGIN_WAIT_MS });
+        await page.locator(f.user || USER_FIELD).locator("visible=true").first().fill(creds.id, { timeout: LOGIN_WAIT_MS });
+        await page.locator(f.password || "input[type=password]").locator("visible=true").first().fill(creds.password, { timeout: LOGIN_WAIT_MS });
+        const moved = page.waitForURL((u) => u.toString() !== account.login_url, { timeout: LOGIN_WAIT_MS }).catch(() => {});
+        await page.locator(f.submit || SUBMIT).locator("visible=true").first().click({ timeout: LOGIN_WAIT_MS });
+        await moved;
+        await page.waitForLoadState("networkidle", { timeout: PAGE_WAIT_MS }).catch(() => {});
+      } catch (e) {
+        console.error("[mimo] login:", (e as Error).message);
+        throw new LearnError("login_failed", LEARN_TEXT.loginFailed);
+      }
+      if (await page.locator("input[type=password]").locator("visible=true").count()) throw new LearnError("login_failed", LEARN_TEXT.loginFailed);
+    },
+    async passport() {
+      // In-page code goes as text: this Worker is not compiled with the DOM types.
+      const r = await page!.evaluate(
+        `(async (p) => { const res = await fetch(p, { method: "POST", credentials: "same-origin" }); return res.ok ? (await res.json()).token : null; })(${JSON.stringify(account.token_path)})`,
+      );
+      return typeof r === "string" ? r : "";
+    },
+    async scan(path) {
+      await open(path);
+      const scan = (await page!.evaluate(`(${scanPage.toString()})()`)) as Awaited<ReturnType<LearnPort["scan"]>>["scan"];
+      const full = Number(await page!.evaluate("document.documentElement.scrollHeight")) || VIEW.height;
+      const height = Math.max(1, Math.min(full, MAX_SHOT_HEIGHT));
+      const jpeg = await page!.screenshot({ type: "jpeg", quality: 60, fullPage: true, clip: { x: 0, y: 0, width: VIEW.width, height } });
+      return { scan, jpeg: new Uint8Array(jpeg), width: VIEW.width, height };
+    },
+    async check(path, targets: Target[]) {
+      if (path) await open(path);
+      const src = await locateSource(env);
+      const out = await page!.evaluate(
+        `(() => {
+          ${src}
+          return ${JSON.stringify(targets)}.map((t) => {
+            const found = locateTarget(t);
+            const r = found[0] && found[0].getBoundingClientRect();
+            const box = r ? { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) } : null;
+            return { n: found.length, box };
+          });
+        })()`,
+      );
+      return out as { n: number; box: Box | null }[];
+    },
+    async close() {
+      const b = browser;
+      browser = null;
+      page = null;
+      if (b) await b.close().catch(() => {});
+    },
+  };
+}

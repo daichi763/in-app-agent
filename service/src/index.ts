@@ -10,6 +10,7 @@ import { ADMIN_HEADER } from "./hub";
 
 export { MimoSession } from "./session";
 export { TenantHub } from "./hub";
+export { Learner } from "./learner";
 
 export const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
