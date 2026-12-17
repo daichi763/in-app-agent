@@ -190,6 +190,8 @@ it("the learning account is saved, with the login page on the app's own address 
     { ...ACCOUNT_BODY, login_url: "http://app.test/login" }, // the app's server address, not the screens' (origin)
   ]) expect((await L("PUT", "/shiftnote/account", bad)).status, JSON.stringify(bad)).toBe(400);
   expect((await L("PUT", "/nope/account", ACCOUNT_BODY)).status).toBe(404);
+  const noCap = await L("PUT", "/shiftnote/account", { ...ACCOUNT_BODY, cap_yen: null }); // an empty field keeps the default, not 0
+  expect((await noCap.json<any>()).cap_yen).toBe(3000);
   const ok = await L("PUT", "/shiftnote/account", { ...ACCOUNT_BODY, login_fields: { user: "#login-id" }, model: "claude-opus-5-5" });
   expect(ok.status).toBe(200);
   const r = await (await L("GET", "?app=shiftnote")).json<any>();

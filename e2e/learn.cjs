@@ -129,6 +129,9 @@ async function main() {
       expect(done.includes("2026-12-17.1") && done.includes("手動"), `版ときっかけ: ${done}`);
       expect(done.includes("下書き 1") && done.includes("確かめられなかった下書き 1"), `結果: ${done}`);
       expect(!(await admin.locator("#learn-start").isDisabled()), "終わったのに［学習する］が押せない");
+      // The learning browser opens the app's screens without the Mimo widget (no greeting, no character in the shots).
+      const svcLog = procs.find((p) => p.name === "service").log.join("");
+      expect(!/GET \/mimo\.v1\.js/.test(svcLog), "学習用ブラウザがミモのウィジェットを読み込んだ");
       shotsAfterL1 = await shotAt("reports");
       expect(shotsAfterL1, "日報の画面写真がない");
     });

@@ -10,14 +10,18 @@ import type { LearnAccount } from "./learn-store";
 import { scanPage } from "./scan-page.js";
 
 const VIEW = { width: 1280, height: 800 };
-const MAX_SHOT_HEIGHT = 2400;
+// The AI takes images up to 2000 px a side when a request carries more than 20 of them (an app with many screens).
+export const SHOT_LIMITS = { width: VIEW.width, maxHeight: 2000 } as const;
+/** The Mimo widget's script: the learning browser does not load it (it would greet with an AI call and show up in the shots). */
+export const WIDGET_SCRIPT = /\/mimo\.v\d+\.js(\?|$)/;
 const LOGIN_WAIT_MS = 15_000;
 const PAGE_WAIT_MS = 10_000;
 // A page with a live connection (the widget, a chat) never goes network-idle: wait only a little for it.
 const IDLE_WAIT_MS = 2_000;
-const USER_FIELD =
-  'input[type=email], input[autocomplete=username], input[name*=id i], input[name*=user i], input[name*=login i], input[type=text]';
-const SUBMIT = "button[type=submit], input[type=submit]";
+// The defaults look only inside the form that holds the password field, so a search box elsewhere on the page is never filled or pressed.
+const LOGIN_FORM = "form:has(input[type=password])";
+const USER_FIELD = `${LOGIN_FORM} :is(input[type=email], input[autocomplete=username], input[name*=id i], input[name*=user i], input[name*=login i], input[type=text])`;
+const SUBMIT = `${LOGIN_FORM} :is(button[type=submit], button:not([type]), input[type=submit])`;
 
 let locateCache: string | null = null;
 /** The widget's own locateTarget (between the <mimo-locate> markers of mimo.v1.js), so learning and use find places the same way. */
@@ -55,6 +59,7 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
         const { launch } = await import("@cloudflare/playwright");
         browser = await launch(env.BROWSER as never);
         page = await browser.newPage({ viewport: VIEW });
+        await page.route(WIDGET_SCRIPT, (r) => r.abort());
       } catch (e) {
         // Often a limit on how often a browser may start: try again later.
         throw new LearnRetry(LEARN_TEXT.noBrowser, `browser: ${(e as Error).message}`);
@@ -86,7 +91,7 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
       // The bundler may wrap inner functions in __name(...) (keepNames); the page has no such helper, so give it a no-op one.
       const scan = (await page!.evaluate(`(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`)) as Awaited<ReturnType<LearnPort["scan"]>>["scan"];
       const full = Number(await page!.evaluate("document.documentElement.scrollHeight")) || VIEW.height;
-      const height = Math.max(1, Math.min(full, MAX_SHOT_HEIGHT));
+      const height = Math.max(1, Math.min(full, SHOT_LIMITS.maxHeight));
       const jpeg = await page!.screenshot({ type: "jpeg", quality: 60, fullPage: true, clip: { x: 0, y: 0, width: VIEW.width, height } });
       return { scan, jpeg: new Uint8Array(jpeg), width: VIEW.width, height };
     },

@@ -144,7 +144,7 @@ export function parseLearnAccount(b: unknown, appId: string, appOrigin: string):
     if (!info || info.id !== x.model || info.short) return { error: "学習に使うモデルは、一覧の小さくないモデルから選んでください。" };
     model = info.id;
   }
-  const cap = x.cap_yen === undefined ? 3000 : x.cap_yen;
+  const cap = x.cap_yen === undefined || x.cap_yen === null || x.cap_yen === "" ? 3000 : x.cap_yen; // an empty field keeps the default
   if (typeof cap !== "number" || !Number.isInteger(cap) || cap < 0 || cap > 1_000_000) return { error: "月の上限は 0〜1,000,000 円の整数にしてください。" };
   return {
     app_id: appId,

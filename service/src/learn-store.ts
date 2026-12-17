@@ -87,6 +87,8 @@ export async function monthLearnCost(env: Env, appId: string, now: number): Prom
 
 export type QueueError = "no_account" | "busy" | "same_version" | "over_cap";
 
+const OVER_CAP = "今月の学習の上限に達しました。"; // same sentence as LEARN_TEXT.overCap (learn-run imports this file)
+
 export async function queueRun(
   env: Env,
   appId: string,
@@ -99,7 +101,15 @@ export async function queueRun(
   if (trigger === "version") {
     const seen = await env.DB.prepare("SELECT 1 FROM learn_runs WHERE app_id = ? AND trigger = 'version' AND version IS ?").bind(appId, version).first();
     if (seen) return { error: "same_version" };
-    if ((await monthLearnCost(env, appId, now)) >= account.cap_yen) return { error: "over_cap" };
+    if ((await monthLearnCost(env, appId, now)) >= account.cap_yen) {
+      // Leave a line in the run list so the admin sees why the relearn did not run (the version is not queued again).
+      await env.DB.prepare(
+        "INSERT INTO learn_runs (app_id, trigger, version, status, error, created_at, finished_at) VALUES (?, 'version', ?, 'failed', ?, ?, ?)",
+      )
+        .bind(appId, version, OVER_CAP, now, now)
+        .run();
+      return { error: "over_cap" };
+    }
   }
   // One statement, so two callers at once cannot both queue.
   const r = await env.DB.prepare(

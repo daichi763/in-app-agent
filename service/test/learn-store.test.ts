@@ -64,6 +64,9 @@ it("an automatic run is not queued over the month's cap, a manual one is", async
   await insertDoneRun({ cost_yen: 999, created_at: NOW - 40 * 86_400_000 }); // last month
   expect(await monthLearnCost(env, "shiftnote", NOW)).toBe(120);
   expect(await queueRun(env, "shiftnote", "version", "v9", NOW)).toEqual({ error: "over_cap" });
+  // The admin sees why the automatic relearn did not run (once per version).
+  expect((await listRuns(env, "shiftnote"))[0]).toMatchObject({ trigger: "version", version: "v9", status: "failed", error: "今月の学習の上限に達しました。", finished_at: NOW });
+  expect(await queueRun(env, "shiftnote", "version", "v9", NOW)).toEqual({ error: "same_version" });
   expect(await queueRun(env, "shiftnote", "manual", null, NOW)).toHaveProperty("id");
 });
 

@@ -11,10 +11,17 @@
   label { display: grid; gap: 4px; font-size: 14px; }
   input { padding: 8px 10px; border: 1px solid #ccd; border-radius: 6px; font-size: 15px; }
   button { padding: 10px; border: 0; border-radius: 6px; background: #3a5bd9; color: #fff; font-size: 15px; cursor: pointer; }
+  form.search { display: flex; gap: 8px; padding: 12px; width: 320px; box-shadow: none; background: transparent; }
+  form.search input { flex: 1; }
   #error { color: #c62828; font-size: 13px; min-height: 1em; margin: 0; }
 </style>
 </head>
 <body>
+<!-- A search box above the login form, like many real login pages: the learning browser must fill and press only the login form. -->
+<form class="search" action="/search" role="search">
+  <input type="text" name="q" aria-label="ヘルプを検索" placeholder="ヘルプを検索">
+  <button type="submit">検索</button>
+</form>
 <form id="login">
   <h1>シフトノート</h1>
   <label>ID（メールアドレス）<input name="id" type="email" autocomplete="username" required></label>

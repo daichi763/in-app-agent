@@ -323,7 +323,7 @@
       token_path: $("#learn-token-path").value.trim() || null,
       login_fields: fields.user || fields.password || fields.submit ? fields : null,
       model: $("#learn-model").value || null,
-      cap_yen: Number($("#learn-cap").value || 0),
+      cap_yen: $("#learn-cap").value.trim() === "" ? null : Number($("#learn-cap").value),
     };
     $("#learn-save").disabled = true;
     try {
