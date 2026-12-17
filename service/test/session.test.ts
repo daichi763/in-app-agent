@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { signPassport } from "../src/auth";
 import type { AgentEvent, AttentionItem, Manifest } from "../src/contract";
 import worker from "../src/index";
-import { roomName } from "../src/session";
+import { RETENTION_MS, roomName } from "../src/session";
 import { forgetManifest } from "../src/apps";
 import { M } from "./fixtures";
 
@@ -21,6 +21,7 @@ const item: AttentionItem = {
 let manifest: Manifest;
 let actionCalls: { url: string; body: any; auth: string | null }[];
 let actionReply: () => Response;
+let attentionReply: () => Response;
 let tenant: string;
 let n = 0;
 
@@ -29,12 +30,13 @@ beforeEach(async () => {
   manifest = { ...M, version: `v${n}` };
   actionCalls = [];
   actionReply = () => Response.json({ ok: true, message: "鈴木さんにリマインドを送りました。" });
+  attentionReply = () => Response.json({ items: [item], total: 1 });
   await env.DB.prepare("INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name) VALUES ('shiftnote', ?, 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").bind(BASE).run();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input as RequestInfo, init);
     const path = new URL(req.url).pathname;
     if (path === "/mimo/manifest") return Response.json(manifest);
-    if (path === "/mimo/attention") return Response.json({ items: [item], total: 1 });
+    if (path === "/mimo/attention") return attentionReply();
     if (path.startsWith("/mimo/actions/")) {
       actionCalls.push({ url: req.url, body: await req.json(), auth: req.headers.get("Authorization") });
       return actionReply();
@@ -343,7 +345,7 @@ it("a long page name (a document title) is cut, not refused", async () => {
   expect(bad.status).toBe(400);
 });
 
-it("a dismissed item stays away until the next login, and the login count is saved", async () => {
+it("a dismiss option (older cards) declines the item: it stays away after the next login too, and the login count is saved", async () => {
   const tok = await passport();
   const room = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
   await login(tok);
@@ -358,9 +360,112 @@ it("a dismissed item stays away until the next login, and the login count is sav
     const s: any = await ctx.storage.get("state");
     expect(s.logins).toBe(1);
     expect(new Map(s.proposals).get("p1")).toMatchObject({ status: "dismissed", closedAtLogin: 1 });
+    expect(s.declined).toEqual([{ kind: "rep:e1", facts: expect.stringMatching(/^[0-9a-f]{8}$/), at: expect.any(Number) }]);
   });
   const again = await login(tok);
-  expect(again.find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+  expect(again.find((e) => e.type === "proposals")).toBeUndefined();
+});
+
+const defer = (token: string, proposalId: string, how: string) => post("/v1/defer", { proposalId, how }, token);
+
+it("later hides the card from state and login until it wakes", async () => {
+  const tok = await passport();
+  await login(tok);
+  const [c] = (await state(tok)).openProposals;
+  const res = await defer(tok, c.id, "later");
+  expect(res.status).toBe(200);
+  const r = await res.json<any>();
+  expect(r).toMatchObject({ ok: true, message: "「日報未提出 1名」は3時間後にもう一度お知らせします。", proposalTitle: "日報未提出 1名", remaining: 0 });
+  expect(r.wakeAt).toBeGreaterThan(Date.now() + 3 * 3_600_000 - 60_000);
+  expect(r.wakeAt).toBeLessThanOrEqual(Date.now() + 3 * 3_600_000);
+  const s = await state(tok);
+  expect(s.openProposals).toEqual([]);
+  expect(s.wakeAt).toBe(r.wakeAt);
+  const again = await login(tok);
+  expect(again.find((e) => e.type === "proposals")).toBeUndefined();
+  expect(again.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toContain("いま対応が必要なことはありません");
+  const room = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+  await runInDurableObject(room as any, async (obj: any) => {
+    obj.room.store.proposals.get(c.id).snoozedUntil = Date.now() - 1;
+  });
+  const woke = await state(tok);
+  expect(woke.openProposals.map((p: any) => p.id)).toEqual([c.id]);
+  expect(woke.wakeAt).toBeUndefined();
+});
+
+it("decline keeps the item away on the next login, and brings it back when its facts change", async () => {
+  const tok = await passport();
+  await login(tok);
+  const [c] = (await state(tok)).openProposals;
+  const r = await (await defer(tok, c.id, "decline")).json<any>();
+  expect(r).toMatchObject({ ok: true, message: "「日報未提出 1名」はもう出しません。内容が変わったらお知らせします。", remaining: 0 });
+  expect((await state(tok)).openProposals).toEqual([]);
+  expect((await login(tok)).find((e) => e.type === "proposals")).toBeUndefined();
+  attentionReply = () => Response.json({ items: [{ ...item, facts: "鈴木さん・佐藤さん" }], total: 1 });
+  expect((await login(tok)).find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+});
+
+it("decline still closes when the attention list cannot be read", async () => {
+  const tok = await passport();
+  await login(tok);
+  const [c] = (await state(tok)).openProposals;
+  attentionReply = () => new Response("down", { status: 500 });
+  const res = await defer(tok, c.id, "decline");
+  expect(res.status).toBe(200);
+  expect((await state(tok)).openProposals).toEqual([]);
+  attentionReply = () => Response.json({ items: [{ ...item, facts: "別の内容" }], total: 1 });
+  expect((await login(tok)).find((e) => e.type === "proposals")).toBeUndefined(); // facts unknown: kept away whatever they are
+});
+
+it("a second defer on the same card is refused", async () => {
+  const tok = await passport();
+  await login(tok);
+  const [c] = (await state(tok)).openProposals;
+  expect((await defer(tok, c.id, "later")).status).toBe(200);
+  const twice = await defer(tok, c.id, "later");
+  expect(twice.status).toBe(409);
+  expect(await twice.json()).toEqual({ ok: false, message: "この提案はすでに処理済みです。" });
+  expect((await defer(tok, c.id, "decline")).status).toBe(409);
+});
+
+it("defer checks its body and the card", async () => {
+  const tok = await passport();
+  await login(tok);
+  expect((await defer(tok, "p1", "soon")).status).toBe(400);
+  expect((await defer(tok, "p".repeat(21), "later")).status).toBe(400);
+  expect((await post("/v1/defer", { how: "later" }, tok)).status).toBe(400);
+  const unknown = await defer(tok, "p99", "later");
+  expect(unknown.status).toBe(404);
+  expect(await unknown.json()).toEqual({ ok: false, message: "この提案は見つかりませんでした。" });
+  expect((await post("/v1/defer", { proposalId: "p1", how: "later" })).status).toBe(401);
+});
+
+it("defer is logged as later / dismiss", async () => {
+  const tok = await passport();
+  await login(tok);
+  await defer(tok, "p1", "later");
+  attentionReply = () => Response.json({ items: [item, { ...item, id: "rep:e2", title: "日報未提出 2名", suggested_actions: [{ action: "send_report_reminders", label: "リマインドを送る", params: { employee_ids: ["e2"] } }] }], total: 2 });
+  await events(await post("/v1/turn", { trigger: { kind: "external_event", text: "日報" } }, tok));
+  await defer(tok, "p2", "decline");
+  const rows = await env.DB.prepare("SELECT proposal_id, option_label, action, result_ok FROM proposal_log WHERE tenant_id = ? ORDER BY at").bind(tenant).all<any>();
+  expect(rows.results).toEqual([
+    { proposal_id: "p1", option_label: "後で", action: "later", result_ok: 1 },
+    { proposal_id: "p2", option_label: "断る", action: "dismiss", result_ok: 1 },
+  ]);
+});
+
+it("declined records older than 30 days are dropped", async () => {
+  const tok = await passport();
+  await login(tok);
+  const room = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+  await runInDurableObject(room as any, async (obj: any) => {
+    obj.room.store.declined = [{ kind: "old", at: Date.now() - RETENTION_MS - 1 }, { kind: "new", at: Date.now() }];
+  });
+  await login(tok);
+  await runInDurableObject(room as any, async (_obj: any, ctx: DurableObjectState) => {
+    const s: any = await ctx.storage.get("state");
+    expect(s.declined.map((d: any) => d.kind)).toEqual(["new"]);
+  });
 });
 
 async function seedReminderGuide(version: string) {

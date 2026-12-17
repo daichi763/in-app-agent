@@ -142,6 +142,12 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (!str(body?.proposalId, 20) || !str(body?.optionId, 20)) return json({ error: "bad_request" }, 400);
     return toRoom(req, env, "/v1/choose", JSON.stringify({ proposalId: body.proposalId, optionId: body.optionId }));
   }
+  if (req.method === "POST" && url.pathname === "/v1/defer") {
+    // 「後で」「断る」: Mimo's own state only, never the app's data.
+    const body = await readJson(req);
+    if (!str(body?.proposalId, 20) || (body?.how !== "later" && body?.how !== "decline")) return json({ error: "bad_request" }, 400);
+    return toRoom(req, env, "/v1/defer", JSON.stringify({ proposalId: body.proposalId, how: body.how }));
+  }
   if (req.method === "GET" && url.pathname === "/v1/state") return toRoom(req, env, "/v1/state");
   if (req.method === "GET" && url.pathname === "/v1/stream") return toHub(req, env);
   if (req.method === "POST" && url.pathname === "/v1/guide-miss") {

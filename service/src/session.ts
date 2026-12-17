@@ -12,13 +12,16 @@ import { loadAiSettings } from "./ai-settings";
 import { anthropicDriver, openaiClient, openaiDriver } from "./drivers";
 import { anthropicModelClient } from "./model";
 import type { Provider } from "./models";
-import { openProposals, paramsFit, toClient, type ProposalStore } from "./proposals";
+import {
+  declineProposal, KEEP_DECLINED, nextWake, paramsFit, snoozeProposal, SNOOZE_MS, toClient, visibleProposals,
+  type Declined, type ProposalStore,
+} from "./proposals";
 import { redact } from "./redact";
 
 export const RETENTION_MS = 30 * 86_400_000;
 
 type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number; provider?: Provider };
-type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number; provider?: Provider; logins?: number };
+type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number; provider?: Provider; logins?: number; declined?: Declined[] };
 
 const KEEP_CLOSED = 50; // closed cards kept so rules do not show the same item again
 const KEEP_NOTES = 20;
@@ -43,7 +46,7 @@ export class MimoSession extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const s = await ctx.storage.get<Stored>("state");
-      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals), logins: s.logins }, lastActive: s.lastActive, provider: s.provider };
+      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals), logins: s.logins, declined: s.declined }, lastActive: s.lastActive, provider: s.provider };
     });
   }
 
@@ -62,13 +65,14 @@ export class MimoSession extends DurableObject<Env> {
     const closed = cards.filter((p) => p.status !== "open").sort((a, b) => b.createdAt - a.createdAt).slice(0, KEEP_CLOSED);
     const keep = new Set([...cards.filter((p) => p.status === "open"), ...closed].map((p) => p.id));
     for (const id of r.store.proposals.keys()) if (!keep.has(id)) r.store.proposals.delete(id);
+    if (r.store.declined) r.store.declined = r.store.declined.filter((d) => d.at >= cutoff).sort((a, b) => a.at - b.at).slice(-KEEP_DECLINED);
   }
 
   private async save(): Promise<void> {
     const r = this.room;
     r.lastActive = Date.now();
     this.prune(r.lastActive);
-    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive, provider: r.provider, logins: r.store.logins };
+    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive, provider: r.provider, logins: r.store.logins, declined: r.store.declined };
     await this.ctx.storage.put("state", s);
     await this.ctx.storage.setAlarm(r.lastActive + RETENTION_MS);
   }
@@ -87,6 +91,7 @@ export class MimoSession extends DurableObject<Env> {
     const path = new URL(req.url).pathname;
     if (path === "/v1/turn") return this.turn(caller, await req.json());
     if (path === "/v1/choose") return this.choose(caller, await req.json());
+    if (path === "/v1/defer") return this.defer(caller, await req.json());
     if (path === "/v1/state") return this.state(caller);
     return json({ error: "not_found" }, 404);
   }
@@ -149,7 +154,7 @@ export class MimoSession extends DurableObject<Env> {
         ...r,
         proposalTitle: p.title,
         optionLabel: o.label,
-        remaining: openProposals(this.room.store).length,
+        remaining: visibleProposals(this.room.store, Date.now()).length,
         // still open: the widget keeps the card and its buttons, and reports nothing to the AI
         open: p.status === "open",
       });
@@ -199,8 +204,10 @@ export class MimoSession extends DurableObject<Env> {
           }
         }
       }
-      if (close) {
-        p.status = o.action === "dismiss" ? "dismissed" : "done";
+      if (close && o.action === "dismiss") {
+        declineProposal(this.room.store, p, await this.factsOf(caller, p.kind), Date.now());
+      } else if (close) {
+        p.status = "done";
         p.closedAtLogin = this.room.store.logins ?? 0;
       }
       await this.log(caller.passport, p, o.label, o.action, result);
@@ -208,6 +215,48 @@ export class MimoSession extends DurableObject<Env> {
       return reply({ ...result, kind: "executed" });
     } finally {
       this.inFlight.delete(p.id);
+    }
+  }
+
+  /** 「後で」「断る」: changes only Mimo's own state (no app action), and asks no AI. */
+  private async defer(caller: Caller, body: { proposalId?: unknown; how?: unknown }): Promise<Response> {
+    const p = this.room.store.proposals.get(String(body.proposalId));
+    if (!p) return json({ ok: false, message: "この提案は見つかりませんでした。" }, 404);
+    const now = Date.now();
+    const snoozed = p.snoozedUntil !== undefined && p.snoozedUntil > now;
+    if (p.status !== "open" || snoozed || this.inFlight.has(p.id)) return json({ ok: false, message: "この提案はすでに処理済みです。" }, 409);
+    this.inFlight.add(p.id);
+    try {
+      let message: string;
+      if (body.how === "later") {
+        const ms = Number(this.env.SNOOZE_MS);
+        snoozeProposal(p, now, ms > 0 ? ms : SNOOZE_MS);
+        message = `「${p.title}」は3時間後にもう一度お知らせします。`;
+        await this.log(caller.passport, p, "後で", "later", { ok: true, message });
+      } else {
+        declineProposal(this.room.store, p, await this.factsOf(caller, p.kind), Date.now());
+        message = p.kind === undefined ? `「${p.title}」はもう出しません。` : `「${p.title}」はもう出しません。内容が変わったらお知らせします。`;
+        await this.log(caller.passport, p, "断る", "dismiss", { ok: true, message });
+      }
+      await this.save();
+      const t = Date.now();
+      const wakeAt = nextWake(this.room.store, t);
+      return json({ ok: true, message, proposalTitle: p.title, remaining: visibleProposals(this.room.store, t).length, ...(wakeAt !== undefined ? { wakeAt } : {}) });
+    } finally {
+      this.inFlight.delete(p.id);
+    }
+  }
+
+  /** The app's text for an item now, to tell later whether it changed. Unknown when it cannot be read. */
+  private async factsOf(caller: Caller, kind: string | undefined): Promise<string | undefined> {
+    if (kind === undefined) return undefined;
+    try {
+      const { items } = await new AppClient(caller.app, caller.token).attention();
+      return items.find((i) => i.id === kind)?.facts;
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      console.error("[defer] attention", e.status, e.message);
+      return undefined;
     }
   }
 
@@ -223,7 +272,9 @@ export class MimoSession extends DurableObject<Env> {
   private async state(caller: Caller): Promise<Response> {
     const { app_id, tenant_id } = caller.passport;
     const b = await budgetStatus(this.env, app_id, tenant_id, Date.now(), { claimAlert: false });
-    return json({ openProposals: openProposals(this.room.store).map(toClient), budget: { used: b.used, cap: b.cap } });
+    const now = Date.now();
+    const wakeAt = nextWake(this.room.store, now);
+    return json({ openProposals: visibleProposals(this.room.store, now).map(toClient), ...(wakeAt !== undefined ? { wakeAt } : {}), budget: { used: b.used, cap: b.cap } });
   }
 
   /** 30 days after the last activity the room forgets everything. */
