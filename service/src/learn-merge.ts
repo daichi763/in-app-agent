@@ -170,3 +170,23 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
   if (stmts.length) await env.DB.batch(stmts);
   return summary;
 }
+
+/**
+ * A draft of a guide the app already has, under a new id, takes that guide's id (same title, spaces aside),
+ * so it is checked and saved as that guide rather than as a second copy. The first draft for an id wins.
+ */
+export function alignDraftIds(draft: Draft, existing: Guide[]): Draft {
+  const norm = (s: string) => s.replace(/[\s\u3000]+/g, " ").trim();
+  const ids = new Set(existing.map((g) => g.id));
+  const byTitle = new Map<string, string>();
+  for (const g of existing) if (!byTitle.has(norm(g.title))) byTitle.set(norm(g.title), g.id);
+  const seen = new Set<string>();
+  const guides: Draft["guides"] = [];
+  for (const g of draft.guides) {
+    const id = ids.has(g.id) ? g.id : (byTitle.get(norm(g.title)) ?? g.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    guides.push(id === g.id ? g : { ...g, id });
+  }
+  return { ...draft, guides };
+}

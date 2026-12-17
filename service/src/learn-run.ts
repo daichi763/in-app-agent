@@ -9,7 +9,7 @@ import { costYen } from "./budget";
 import type { Env, HelpArticle, Manifest } from "./contract";
 import { rowToGuide, rowToTarget, type Guide, type GuideRow, type Target, type TargetRow } from "./guides";
 import { LearnError, learnPrompt, LearnRetry, type Draft, type Drafted, type LearnPrompt, type ScanPageResult, type Spent } from "./learn-draft";
-import { applyLearning, checkKey, planChecks, type Box, type CheckItem, type CheckResult } from "./learn-merge";
+import { alignDraftIds, applyLearning, checkKey, planChecks, type Box, type CheckItem, type CheckResult } from "./learn-merge";
 import { getLearnAccount, getShot, learnCredentials, learnSecretName, monthLearnCost, queueRun, saveShot, type LearnAccount, type LearnRun } from "./learn-store";
 import { modelInfo, type Provider } from "./models";
 
@@ -124,11 +124,16 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
         const shot = await getShot(env, appId, page);
         if (shot) scans.push({ page, scan, jpeg: base64(new Uint8Array(shot.image)) });
       }
-      const drafted = await deps.draft(learnPrompt(m, state.help ?? [], scans), m, model);
+      const existing = await existingGuides(env, appId);
+      const known = {
+        guides: existing.guides.map((g) => ({ id: g.id, title: g.title, status: g.status })),
+        targets: [...existing.targets.values()].map((t) => ({ id: t.id, page: t.page, label: t.label })),
+      };
+      const drafted = await deps.draft(learnPrompt(m, state.help ?? [], scans, known), m, model);
       const fx = Number(env.FX_JPY_PER_USD) || 150;
       cost = drafted.usage.reduce((sum, u) => sum + costYen(drafted.model, u, fx), 0);
-      state.draft = drafted.draft;
-      state.checks = planChecks(await existingGuides(env, appId), drafted.draft, m);
+      state.draft = alignDraftIds(drafted.draft, existing.guides);
+      state.checks = planChecks(existing, state.draft, m);
       state.check = 0;
       state.results = {};
       state.stage = "check";

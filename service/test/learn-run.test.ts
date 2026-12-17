@@ -268,3 +268,20 @@ it("an app with no screen to open stops before reading anything else", async () 
   expect(await run()).toMatchObject({ status: "failed", error: LEARN_TEXT.noPages });
   expect(log.drafts).toBe(0);
 });
+
+it("a draft of a guide that already exists, under a new id, does not become a second guide", async () => {
+  await env.DB.prepare("INSERT INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', 'attendance.approve', 'attendance', '承認ボタン', '', 'scope', '{\"role\":\"button\",\"name\":\"承認\"}')").run();
+  await env.DB.prepare(
+    `INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, verified_version, status_at, updated_at)
+     VALUES ('shiftnote', 'approve0', '承認する', '[]', '[{"page":"attendance","target":"attendance.approve","say":"押します","advance":"click"}]', '["attendance"]', NULL, 'approved', 'v6', 1, 1)`,
+  ).run();
+  await queue();
+  let text = "";
+  const { d } = deps();
+  const inner = d.draft;
+  d.draft = async (p, m, model) => ((text = p.text), inner(p, m, model));
+  await runAll(E, d);
+  expect(text).toContain("- approve0: 承認する");
+  const rows = await env.DB.prepare("SELECT id, status, verified_version FROM guides ORDER BY id").all();
+  expect(rows.results).toEqual([{ id: "approve0", status: "approved", verified_version: "v7" }]);
+});

@@ -3,7 +3,7 @@ import { beforeEach, expect, it } from "vitest";
 import type { Guide, Target } from "../src/guides";
 import type { Draft } from "../src/learn-draft";
 import { recordMiss } from "../src/guides";
-import { applyLearning, planChecks, type CheckResult } from "../src/learn-merge";
+import { alignDraftIds, applyLearning, planChecks, type CheckResult } from "../src/learn-merge";
 import { M } from "./fixtures";
 
 const NOW = 5000;
@@ -132,4 +132,16 @@ it("planChecks replays approved guides, tries the draft's places, and skips disa
   expect(items[0].steps).toEqual([{ page: "attendance", path: "#attendance", target: OLD }]);
   expect(items[1].steps[0].target).toEqual(NEW);
   expect(planChecks({ guides: [approved], targets: new Map([[OLD.id, OLD]]) }, null, M).map((i) => i.source)).toEqual(["approved"]);
+});
+
+it("alignDraftIds gives a draft the id of the existing guide with the same title, once", () => {
+  const base: Guide = { id: "ok", title: "題名 ok", phrases: [], steps: [STEP], pages: ["attendance"], status: "approved", status_at: 0, updated_at: 0 };
+  const existing = [base, { ...base, id: "off", title: "題名 off", status: "disabled" as const }];
+  const d = draftOf([dg("new1", { title: "題名 ok" }), dg("new2", { title: " 題名  ok " }), dg("new3", { title: "題名 off" }), dg("ok", { title: "変えた題名" }), dg("fresh")]);
+  expect(alignDraftIds(d, existing).guides.map((g) => [g.id, g.title])).toEqual([
+    ["ok", "題名 ok"],
+    ["off", "題名 off"],
+    ["fresh", "新しい fresh"],
+  ]);
+  expect(alignDraftIds(d, existing).targets).toEqual(d.targets);
 });

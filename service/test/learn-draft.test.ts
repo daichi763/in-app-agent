@@ -106,6 +106,21 @@ it("learnPrompt sends the scans and shots but no field values or contact details
   expect(P.system).toMatch(/save_draft/);
 });
 
+it("learnPrompt lists the guides and places that already exist, and the set-aside ones as not to make", () => {
+  const p = learnPrompt(M, [], [], {
+    guides: [
+      { id: "approve", title: "打刻修正を承認する", status: "approved" },
+      { id: "old", title: "古い手順", status: "disabled" },
+    ],
+    targets: [{ id: "attendance.approve", page: "attendance", label: "承認ボタン" }],
+  });
+  expect(p.text).toMatch(/すでにある手順[^\n]*\n- approve: 打刻修正を承認する/);
+  expect(p.text).toMatch(/使わないことにした手順[^\n]*\n- old: 古い手順/);
+  expect(p.text).not.toMatch(/すでにある手順[^#]*古い手順/);
+  expect(p.text).toContain("- attendance.approve（attendance）: 承認ボタン");
+  expect(p.system).toMatch(/すでにある手順と同じ作業は、同じ id/);
+});
+
 it("fakeDraft checks the draft like the AI's", () => {
   expect(fakeDraft(JSON.stringify(DRAFT), M)).toEqual({ draft: DRAFT, usage: [], model: "fake" });
   expect(() => fakeDraft("{}", M)).toThrow(LearnError);

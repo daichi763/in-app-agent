@@ -176,10 +176,22 @@ const SYSTEM = `あなたは業務アプリの使い方を学び、利用者を�
 - 吹き出しの一言は${GUIDE_LIMITS.say}文字まで、題名は${GUIDE_LIMITS.title}文字まで、です・ます調で短く。
 - ミモのボタン（マニフェストの操作）でもできる作業には related_action にその操作の name を入れる。
 - データを消す・送るなどの操作をさせる手順でも、ボタンを押すのは利用者自身である。
+- すでにある手順と同じ作業は、同じ id で出す（中身は今の画面に合わせる）。新しい作業だけ新しい id にする。使わないことにした手順は出さない。
+- すでにある場所と同じ場所には、同じ id を使う。
 最後に save_draft を1回だけ呼ぶ。文で答えない。`;
 
+/** The guides and places the app already has, so the AI reuses their ids instead of making a second copy. */
+export type KnownGuides = { guides: { id: string; title: string; status: string }[]; targets: { id: string; page: string; label: string }[] };
+
 /** The request for the drafting AI. Scan text is masked: names and headings only, never field values. */
-export function learnPrompt(m: Manifest, help: HelpArticle[], scans: { page: string; scan: ScanPageResult; jpeg: string }[]): LearnPrompt {
+export function learnPrompt(
+  m: Manifest,
+  help: HelpArticle[],
+  scans: { page: string; scan: ScanPageResult; jpeg: string }[],
+  known: KnownGuides = { guides: [], targets: [] },
+): LearnPrompt {
+  const using = known.guides.filter((g) => g.status !== "disabled");
+  const setAside = known.guides.filter((g) => g.status === "disabled");
   const lines = [
     `# アプリ: ${m.name}`,
     m.description,
@@ -195,6 +207,15 @@ export function learnPrompt(m: Manifest, help: HelpArticle[], scans: { page: str
     "",
     "## ヘルプ記事",
     ...(help.length ? help.map((h) => `### ${h.title}\n${h.body}`) : ["（なし）"]),
+    "",
+    "## すでにある手順（同じ作業は同じ id で出す）",
+    ...(using.length ? using.map((g) => `- ${g.id}: ${g.title}`) : ["（なし）"]),
+    "",
+    "## 使わないことにした手順（出さない）",
+    ...(setAside.length ? setAside.map((g) => `- ${g.id}: ${g.title}`) : ["（なし）"]),
+    "",
+    "## すでにある場所（同じ場所は同じ id を使う）",
+    ...(known.targets.length ? known.targets.map((t) => `- ${t.id}（${t.page}）: ${t.label}`) : ["（なし）"]),
     "",
     "## 各画面の場所の一覧（画面写真はこの順に添えてある）",
     ...scans.map((s, i) => `### ${i + 1}. 画面 ${s.page}（${s.scan.title}）\n${JSON.stringify(s.scan.items.map(({ role, name, near, mark, count }) => ({ role, name, near, mark, count })))}`),
