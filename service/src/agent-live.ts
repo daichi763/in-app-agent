@@ -9,7 +9,8 @@ import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
 import { modelInfo, type Provider } from "./models";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prompt";
 import { EMPTY_GUIDES, findPlaces, guideForAction, toClientGuide, type ClientGuide, type GuideSet } from "./guides";
-import { openProposals, registerProposals, validateProposals, type ProposalStore } from "./proposals";
+import { registerProposals, validateProposals, visibleProposals, withoutSetAside, type ProposalStore } from "./proposals";
+import { validateReplies } from "./replies";
 import { redact } from "./redact";
 
 export type AppPort = Pick<AppClient, "attention" | "read" | "helpSearch" | "action">;
@@ -121,11 +122,13 @@ export async function runLiveTurn(ctx: {
 
   const safeTrigger = redactTrigger(trigger);
   // A short call sees no history, only how many items need attention (design 8.2).
-  const attentionTotal = short ? await app.attention().then((a) => a.total, () => undefined) : undefined;
+  // What the user set aside (後で / 断る) is not shown to the model at all.
+  const attention = async () => withoutSetAside(session.store, await app.attention(), ctx.now());
+  const attentionTotal = short ? await attention().then((a) => a.total, () => undefined) : undefined;
   // Older widgets name the screen only at login, in the trigger.
   const view = ctx.view ?? (trigger.kind === "login" ? { page: trigger.page } : undefined);
   const screen = describeScreen(m.pages, view);
-  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: openProposals(session.store), attentionTotal, notes: session.notes, now: new Date(ctx.now()), screen });
+  const prompt = describeTrigger(safeTrigger, { userName: pp.name, open: visibleProposals(session.store, ctx.now()), attentionTotal, notes: session.notes, now: new Date(ctx.now()), screen });
   // Short calls run on their own little history; long ones append to the session's.
   const history: unknown[] = short ? [] : session.messages;
   const start = history.length;
@@ -215,9 +218,15 @@ export async function runLiveTurn(ctx: {
         const also = skipped.length ? `（${dup}）はすでに出ているので、重ねて出していません。` : "";
         return result(`提案カードを表示しました（${cards.map((c) => c.title).join("、")}）。${also}ユーザーの選択を待っています。`);
       }
+      if (u.name === "suggest_replies" && !short) {
+        const v = validateReplies(u.input);
+        if (!v.ok) return result(v.error, true);
+        say({ type: "replies", replies: v.replies.map((r) => redact(r)) });
+        return result(`答えの候補を表示しました（${v.replies.join("、")}）。ユーザーの返事を待っています。`);
+      }
       if (u.name === "start_guide" || u.name === "point_at" || u.name === "find_place") return guideTool(u, result);
       emit({ type: "status", text: "確認しています…" });
-      if (u.name === "get_attention") return result(JSON.stringify(await app.attention()));
+      if (u.name === "get_attention") return result(JSON.stringify(await attention()));
       if (u.name === "search_help") {
         const q = (u.input as { q?: unknown })?.q;
         if (typeof q !== "string" || !q.trim()) return result("q（検索する語）が必要です。", true);

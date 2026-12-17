@@ -6,7 +6,7 @@ import { GUIDES as set, M } from "./fixtures";
 
 it("builds one tool per read plus the fixed tools, deterministically", () => {
   const t = buildTools(M, { short: false });
-  expect(t.map((x) => x.name)).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "propose_actions"]);
+  expect(t.map((x) => x.name)).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "suggest_replies", "propose_actions"]);
   expect(JSON.stringify(buildTools(M, { short: false }))).toBe(JSON.stringify(t));
   expect(buildTools(M, { short: true }).map((x) => x.name)).toEqual(["get_attention", "propose_actions"]);
   expect(t.every((x) => x.eager_input_streaming === true)).toBe(true);
@@ -16,7 +16,7 @@ it("builds one tool per read plus the fixed tools, deterministically", () => {
 it("limits propose_actions to the manifest's actions and pages", () => {
   const p = buildTools(M, { short: false }).find((x) => x.name === "propose_actions")!;
   const opt = (p.input_schema as any).properties.proposals.items.properties.options.items.properties;
-  expect(opt.action.enum).toEqual(["approve_time_corrections", "send_report_reminders", "open_page", "dismiss"]);
+  expect(opt.action.enum).toEqual(["approve_time_corrections", "send_report_reminders", "open_page"]); // 「断る」 is on every card already
   expect(opt.page.enum).toEqual(M.pages.map((x) => x.id));
 });
 
@@ -133,7 +133,7 @@ it("lists offered guides by id, title and phrases only, and adds the guide tools
   expect(buildSystem(M)).toBe(buildSystem(M, EMPTY_GUIDES)); // unchanged without guides (prompt cache)
   expect(buildSystem(M)).not.toContain("start_guide");
   const names = (o: any) => buildTools(M, o).map((t) => t.name);
-  expect(names({ short: false, guides: set })).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "start_guide", "find_place", "point_at", "propose_actions"]);
+  expect(names({ short: false, guides: set })).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "start_guide", "find_place", "point_at", "suggest_replies", "propose_actions"]);
   expect(names({ short: true, guides: set })).toEqual(["get_attention", "propose_actions"]);
   expect(names({ short: false })).not.toContain("start_guide");
   expect(names({ short: false, guides: EMPTY_GUIDES })).not.toContain("start_guide");
@@ -142,4 +142,17 @@ it("lists offered guides by id, title and phrases only, and adds the guide tools
   const point = tools.find((t) => t.name === "point_at")!.input_schema as any;
   expect(point.properties.target_id.enum).toEqual(["attendance.approve", "attendance.list", "employees.search"]);
   expect(point.properties.say.maxLength).toBe(60);
+});
+
+it("suggest_replies takes 2 to 4 short replies, on long calls only", () => {
+  const r = buildTools(M, { short: false }).find((x) => x.name === "suggest_replies")!;
+  expect(r.input_schema).toMatchObject({ required: ["replies"], properties: { replies: { type: "array", minItems: 2, maxItems: 4, items: { type: "string", maxLength: 20 } } } });
+  expect(buildTools(M, { short: true }).some((x) => x.name === "suggest_replies")).toBe(false);
+});
+
+it("tells the model about 後で/断る on every card and about reply buttons", () => {
+  const sys = buildSystem(M, EMPTY_GUIDES);
+  expect(sys).toContain("どのカードにもサービスが「後で」「断る」を付けるので、見送りの選択肢は付けない");
+  expect(sys).toContain("suggest_replies");
+  expect(sys).not.toContain("見送りは dismiss");
 });

@@ -5,7 +5,7 @@ import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort
 import { anthropicDriver, openaiDriver, type OpenAIClient, type OpenAIResponse } from "../src/drivers";
 import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
-import { declineProposal, type ProposalStore } from "../src/proposals";
+import { declineProposal, factsKey, type ProposalStore } from "../src/proposals";
 import { GUIDES as set, M } from "./fixtures";
 import type { GuideSet } from "../src/guides";
 
@@ -419,4 +419,36 @@ it("runLiveWithFallback reads the guides for the manifest and hands them to the 
   });
   expect(seen).toBe(M);
   expect(events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "search_employee" } });
+});
+
+// ---------- 「後で」「断る」 and reply buttons ----------
+const ask = { kind: "user_message", text: "承認したい" } as Trigger;
+it("suggest_replies shows reply buttons", async () => {
+  const r = await turn(ask, [msg([text("どの申請ですか？"), use("r1", "suggest_replies", { replies: ["Aさんの申請", " 全部見せて "] })], "tool_use"), msg([], "end_turn")]);
+  expect(r.events).toContainEqual({ type: "replies", replies: ["Aさんの申請", "全部見せて"] });
+  expect(r.calls[1].messages.at(-1).content[0]).toMatchObject({ tool_use_id: "r1", content: "答えの候補を表示しました（Aさんの申請、全部見せて）。ユーザーの返事を待っています。" });
+});
+it("suggest_replies refuses one reply, five replies, a blank one, or one over 20 characters", async () => {
+  for (const replies of [["一つ"], ["a", "b", "c", "d", "e"], ["a", "  "], ["a", "あ".repeat(21)], "a,b"]) {
+    const r = await turn(ask, [msg([use("r1", "suggest_replies", { replies })], "tool_use"), msg([], "end_turn")]);
+    expect(r.events.some((e) => e.type === "replies")).toBe(false);
+    expect(r.calls[1].messages.at(-1).content[0]).toMatchObject({ tool_use_id: "r1", is_error: true });
+  }
+});
+it("reply buttons are masked", async () => {
+  const r = await turn(ask, [msg([use("r1", "suggest_replies", { replies: ["090-1234-5678", "やめる"] })], "tool_use"), msg([], "end_turn")]);
+  const e = r.events.find((x) => x.type === "replies") as any;
+  expect(e.replies[0]).not.toContain("090-1234-5678");
+  expect(e.replies[1]).toBe("やめる");
+});
+it("get_attention leaves out declined and snoozed items", async () => {
+  const items = [
+    { id: "rep:e1", kind: "reports", priority: "low" as const, title: "日報未提出 1名", facts: "鈴木さん", suggested_actions: [] },
+    { id: "rep:e2", kind: "reports", priority: "low" as const, title: "日報未提出 2名", facts: "佐藤さん", suggested_actions: [] },
+  ];
+  const store: ProposalStore = { seq: 1, proposals: new Map([["p1", { id: "p1", title: "t", summary: "s", priority: "low", options: [], status: "open", createdAt: 0, kind: "rep:e2", snoozedUntil: 2e13 }]]), declined: [{ kind: "rep:e1", facts: factsKey("鈴木さん"), at: 0 }] };
+  const session = { messages: [], notes: [], store };
+  const r = await turn(ask, [msg([use("a1", "get_attention", {})], "tool_use"), msg([], "end_turn")], { session, app: app({ attention: async () => ({ items, total: 2 }) }) });
+  const content = r.calls[1].messages.at(-1).content[0].content;
+  expect(JSON.parse(content)).toEqual({ items: [], total: 0 });
 });

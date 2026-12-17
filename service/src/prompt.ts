@@ -2,7 +2,8 @@
 // stable for the same manifest so the prompt cache keeps hitting.
 import type { Manifest, Page, Proposal, Trigger, View } from "./contract";
 import { redact } from "./redact";
-import { BUILTIN_ACTIONS, SOURCE_ID_MAX } from "./proposals";
+import { SOURCE_ID_MAX } from "./proposals";
+import { REPLY_LIMITS } from "./replies";
 import type { GuideSet } from "./guides";
 
 export type Tool = {
@@ -49,13 +50,14 @@ function baseSystem(m: Manifest): string {
 # 提案の出し方
 - データを変える操作は、必ず propose_actions で選択肢として出し、ユーザーがボタンを押すのを待つ。あなたが自分で実行したり、実行したふりをしたりしてはいけない。
 - 1件の提案につき選択肢は2〜3個まで。最初の選択肢をおすすめの操作にする。迷わせない言い回しにする（例：「承認する」「却下する」「詳細を見る」）。
-- 「詳細を見る」「一覧を見る」のような画面移動は open_page、見送りは dismiss を使う。
+- 「詳細を見る」「一覧を見る」のような画面移動は open_page を使う。どのカードにもサービスが「後で」「断る」を付けるので、見送りの選択肢は付けない。ユーザーが後回しにした件・断った件は get_attention に出てこない。
 - 要約には、誰の・何の・どれくらいか（分数、人数、日時）を具体的に入れる。根拠のない推測はしない。
 - 緊急度の高いものから順に並べる。急がないものは無理に出さない。
 - get_attention の項目から提案を作るときは、その項目の id を source_id に入れる。すでに出ている提案と同じものは、サービスが重ねて出さない。
 - 「未処理の提案」と同じ内容は、言い回しを変えても重ねて出さない。
 - 同じあいさつや説明を繰り返さない。前に話したことは、聞かれない限りもう一度言わない。
 - いま対応が必要なことは get_attention で取得できる。各項目の suggested_actions は、そのまま選択肢にしてよい。
+- 聞き返すときなど、答えが数個に絞れるときは suggest_replies で答えの候補（2〜4個、各20文字まで）を出してよい。毎回は出さない。候補は押すとユーザーの発言として送られるだけで、データは変わらない。電話番号・住所などの個人の情報は候補に入れない。
 
 # きっかけごとの振る舞い
 - login: 「おはようございます、〇〇さん。」の挨拶と、対応が必要な件数を一言で伝え、get_attention で一覧を見て propose_actions で提案を出す。何もなければ、そう伝えるだけでよい。
@@ -125,7 +127,8 @@ function proposeTool(m: Manifest): Tool {
                   required: ["label", "action"],
                   properties: {
                     label: { type: "string", description: "ボタンの文言（20文字まで）" },
-                    action: { type: "string", enum: [...m.actions.map((a) => a.name), ...BUILTIN_ACTIONS] },
+                    // No dismiss: every card gets 「後で」「断る」 from the service.
+                    action: { type: "string", enum: [...m.actions.map((a) => a.name), "open_page"] },
                     params: { type: "object", description: "操作の引数。操作ごとの形に合わせる" },
                     page: { type: "string", enum: m.pages.map((p) => p.id), description: "open_page の移動先" },
                   },
@@ -138,6 +141,19 @@ function proposeTool(m: Manifest): Tool {
     },
   );
 }
+
+const repliesTool = tool(
+  "suggest_replies",
+  "あなたの発言の下に、ユーザーの答えの候補ボタンを出す。押されると、その文がユーザーの発言として届く。データは変わらない。",
+  {
+    type: "object",
+    additionalProperties: false,
+    required: ["replies"],
+    properties: {
+      replies: { type: "array", minItems: REPLY_LIMITS.min, maxItems: REPLY_LIMITS.max, items: { type: "string", maxLength: REPLY_LIMITS.chars }, description: "短い答え（例：「Aさんの申請」「全部見せて」）" },
+    },
+  },
+);
 
 const attentionTool = tool("get_attention", "いま対応が必要なことの一覧（急ぐ順）を取得する。", { type: "object", properties: {}, additionalProperties: false });
 
@@ -179,6 +195,7 @@ export function buildTools(m: Manifest, opts: { short: boolean; guides?: GuideSe
       properties: { q: { type: "string", description: "検索する語" } },
     }),
     ...(opts.guides?.guides.length ? guideTools(opts.guides) : []),
+    repliesTool,
     proposeTool(m),
   ];
 }

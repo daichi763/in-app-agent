@@ -89,6 +89,7 @@ export type AgentEvent =
   | { type: "budget"; level: 80 | 100; upgradeUrl?: string }
   | { type: "silent" }
   | { type: "guide"; guide: ClientGuide }
+  | { type: "replies"; replies: string[] }
   | { type: "done" };
 export type Emit = (e: AgentEvent) => void;
 
