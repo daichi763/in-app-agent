@@ -70,6 +70,126 @@
   const currentView = () => ({ page: pageName(), path: (location.pathname + location.hash).replace(/\?[^#]*/g, "").slice(0, 200) });
   const signal = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
+  // ---------- 画面の場所を見つける ----------
+  // <mimo-locate>
+  // 目印 → 役割と名前（近くの手がかりで絞る）→ CSS の順に試し、最初に見つかった段で決める。
+  // 見えるものだけを数え、ミモ自身の部品（.agent-layer の中）は除く。
+  // kind "one" はちょうど1つに絞れたときだけ返し、"scope"（一覧の行ごとにある場所）は当てはまるすべてを返す。
+  // この印の間は外の変数を使わない（e2e/locate.cjs が取り出して確かめる）。
+  function locateTarget(target, doc = document) {
+    const loc = (target && target.locator) || {};
+    const view = doc.defaultView || window;
+    const squash = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const ROLES = {
+      button: "button, input[type=button], input[type=submit], [role=button]",
+      link: "a[href], [role=link]",
+      textbox:
+        "input:not([type]), input[type=text], input[type=search], input[type=email], input[type=tel], input[type=number], input[type=password], textarea, [role=textbox], [role=searchbox]",
+      checkbox: "input[type=checkbox], [role=checkbox]",
+      combobox: "select, [role=combobox]",
+    };
+    const SECTION_HEADS = "h1, h2, h3, h4, caption, legend, .page-note";
+    const HEADS = `${SECTION_HEADS}, th`;
+
+    const visible = (el) => {
+      if (el.closest(".agent-layer")) return false;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return false;
+      const st = view.getComputedStyle(el);
+      return st.display !== "none" && st.visibility !== "hidden";
+    };
+    const all = (sel) => {
+      try {
+        return [...doc.querySelectorAll(sel)].filter(visible);
+      } catch {
+        return []; // a selector this browser cannot read
+      }
+    };
+    const isField = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    const labelText = (lab, el) => {
+      const c = lab.cloneNode(true);
+      for (const x of c.querySelectorAll("input, textarea, select, button")) x.remove();
+      return squash(c.textContent);
+    };
+    const nameOf = (el) => {
+      const aria = el.getAttribute("aria-label");
+      if (aria && squash(aria)) return squash(aria);
+      const by = el.getAttribute("aria-labelledby");
+      if (by) {
+        const t = by.split(/\s+/).map((id) => doc.getElementById(id)).filter(Boolean).map((x) => squash(x.textContent)).join(" ");
+        if (t) return t;
+      }
+      if (isField(el)) {
+        const t = [...(el.labels || [])].map((l) => labelText(l, el)).filter(Boolean).join(" ");
+        if (t) return t;
+        if (el.placeholder) return squash(el.placeholder);
+        if (el.tagName === "INPUT" && /^(button|submit)$/i.test(el.type)) return squash(el.value);
+        return "";
+      }
+      return squash(el.textContent);
+    };
+
+    // 手がかり (a): 表のセルにあり、その列の見出しが手がかりを含む。
+    const byColumn = (el, near) => {
+      const cell = el.closest("td, th");
+      const table = cell && cell.closest("table");
+      if (!table) return false;
+      const head = [...table.rows].find((r) => r.querySelector("th"));
+      const th = head && head.cells[cell.cellIndex];
+      return !!th && th !== cell && squash(th.textContent).includes(near);
+    };
+    // 手がかり (b): 6段上までの要素について、その要素自身か、前にある兄弟（近い順）の見出しが手がかりを含む。
+    // 手がかりを含まない章の見出し（h1〜h4・caption・legend・.page-note）を越えたら、そこで止める（別の章のもの）。
+    const byHeading = (el, near) => {
+      let node = el;
+      for (let up = 0; up <= 6 && node && node !== doc.body; up++, node = node.parentElement) {
+        if (node.matches(HEADS) && squash(node.textContent).includes(near)) return true;
+        for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+          // 列の見出し（前の行の th）は (a) が見る。ここで数える th は、同じ行の見出し（兄弟そのもの）だけ。
+          const heads = sib.matches(HEADS) ? [sib] : [...sib.querySelectorAll(SECTION_HEADS)];
+          for (let i = heads.length - 1; i >= 0; i--) {
+            if (squash(heads[i].textContent).includes(near)) return true;
+            if (heads[i].matches(SECTION_HEADS)) return false;
+          }
+        }
+      }
+      return false;
+    };
+
+    const decide = (found) => {
+      if (!found.length) return null;
+      if (target.kind === "scope") return found;
+      return found.length === 1 ? found : [];
+    };
+
+    // 1. 目印
+    const mark = loc.mark || target.id;
+    if (mark) {
+      const esc = view.CSS && view.CSS.escape ? view.CSS.escape(mark) : String(mark).replace(/["\\]/g, "\\$&");
+      const r = decide(all(`[data-mimo-target="${esc}"]`));
+      if (r) return r;
+    }
+    // 2. 役割と名前（ちょうど同じ → 含む）、手がかりで絞る
+    if (loc.role && loc.name && ROLES[loc.role]) {
+      const want = squash(loc.name);
+      const cands = all(ROLES[loc.role]).map((el) => [el, nameOf(el)]);
+      let found = cands.filter(([, n]) => n === want).map(([el]) => el);
+      if (!found.length) found = cands.filter(([, n]) => n.includes(want)).map(([el]) => el);
+      if (loc.near) found = found.filter((el) => byColumn(el, loc.near) || byHeading(el, loc.near));
+      const r = decide(found);
+      if (r) return r;
+    }
+    // 3. CSS
+    if (loc.css) {
+      let found = all(loc.css);
+      if (loc.near) found = found.filter((el) => byHeading(el, loc.near));
+      const r = decide(found);
+      if (r) return r;
+    }
+    return [];
+  }
+  // </mimo-locate>
+
   // ---------- 状態 ----------
   const ui = buildDom();
   if (cfg.accent) ui.layer.style.setProperty("--agent-accent", cfg.accent);
