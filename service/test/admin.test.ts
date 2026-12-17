@@ -50,3 +50,108 @@ it("saves a valid choice and refuses a mixed one", async () => {
   expect((await ok.json<any>()).settings).toMatchObject({ provider: "openai", routes: PRESETS.openai });
   expect((await (await call("GET")).json<any>()).settings.provider).toBe("openai");
 });
+
+// ---------- screen guides ----------
+const g = (method: string, path: string, body?: unknown, token: string | null = TOKEN) =>
+  SELF.fetch(`https://mimo.test/v1/admin/guides${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+async function seedGuides() {
+  await env.DB.prepare("DELETE FROM guides").run();
+  await env.DB.prepare("DELETE FROM guide_targets").run();
+  await env.DB.prepare("DELETE FROM guide_misses").run();
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name, manifest_version, manifest_seen_at) VALUES ('shiftnote', 'http://app.test', 'http://localhost:5173', 'S', 'v2', 1), ('zz_other', 'http://o.test', 'http://o.test', 'S', NULL, NULL)",
+  ).run();
+  await env.DB.prepare("INSERT INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', 'reports.remind', 'reports', 'リマインドボタン', '未提出の行のボタン', 'scope', '{}'), ('zz_other', 'x', 'p', 'X', '', 'one', '{}')").run();
+  const steps = JSON.stringify([
+    { page: "reports", target: "reports.remind", say: "［リマインド］を押します", advance: "click" },
+    { page: "reports", target: "reports.remind", say: "送れたら完了です", advance: "next" },
+  ]);
+  const ins = (app: string, id: string, title: string, status: string, verified: string | null) =>
+    env.DB.prepare(
+      `INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, status_at, updated_at)
+       VALUES (?, ?, ?, '["日報を催促したい"]', ?, '["reports"]', 'send_report_reminders', ?, 'v1', 5, ?, 10, 10)`,
+    ).bind(app, id, title, steps, status, verified);
+  await ins("shiftnote", "remind", "日報のリマインドを送る", "approved", "v2").run();
+  await ins("shiftnote", "old", "古い手順", "approved", "v1").run();
+  await ins("shiftnote", "draft", "下書きの手順", "draft", null).run();
+  await ins("zz_other", "secret", "他のアプリの手順", "approved", null).run();
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO guide_misses (app_id, guide_id, step, tenant_id, user_id, at) VALUES ('shiftnote', 'remind', 1, 't1', 'u', ?), ('shiftnote', 'remind', 1, 't2', 'u', ?), ('shiftnote', 'remind', 0, 't1', 'u', ?)")
+    .bind(now, now, now - 31 * 24 * 60 * 60_000).run();
+}
+
+it("the guide admin needs the admin token", async () => {
+  expect((await g("GET", "?app=shiftnote", undefined, null)).status).toBe(401);
+  expect((await g("GET", "/shiftnote/remind", undefined, "wrong")).status).toBe(401);
+  expect((await g("PATCH", "/shiftnote/remind", { status: "disabled" }, null)).status).toBe(401);
+});
+
+it("lists an app's guides with their state, and how many stopped when the app's version changed", async () => {
+  await seedGuides();
+  const r = await (await g("GET", "?app=shiftnote")).json<any>();
+  expect(r.apps).toEqual([{ app_id: "shiftnote", manifest_version: "v2" }, { app_id: "zz_other", manifest_version: null }]);
+  expect(r.app).toBe("shiftnote");
+  expect(r.current_version).toBe("v2");
+  expect(r.stale).toBe(1); // "old": approved, verified on v1
+  expect(r.guides).toEqual([
+    { id: "draft", title: "下書きの手順", status: "draft", steps: 2, learned_version: "v1", learned_at: 5, verified_version: null, misses: 0 },
+    { id: "old", title: "古い手順", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v1", misses: 0 },
+    { id: "remind", title: "日報のリマインドを送る", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v2", misses: 2 },
+  ]);
+  const first = await (await g("GET", "")).json<any>();
+  expect(first.app).toBe("shiftnote"); // the first app when none is named
+});
+
+it("shows a guide's steps with the place names and misses per step", async () => {
+  await seedGuides();
+  const r = await (await g("GET", "/shiftnote/remind")).json<any>();
+  expect(r).toMatchObject({ id: "remind", title: "日報のリマインドを送る", status: "approved", phrases: ["日報を催促したい"], related_action: "send_report_reminders", misses: 2 });
+  expect(r.steps).toEqual([
+    { page: "reports", target: { id: "reports.remind", label: "リマインドボタン", description: "未提出の行のボタン", kind: "scope" }, say: "［リマインド］を押します", advance: "click", misses: 0 },
+    { page: "reports", target: { id: "reports.remind", label: "リマインドボタン", description: "未提出の行のボタン", kind: "scope" }, say: "送れたら完了です", advance: "next", misses: 2 },
+  ]);
+  expect((await g("GET", "/shiftnote/nope")).status).toBe(404);
+  expect((await g("GET", "/shiftnote/secret")).status).toBe(404); // another app's guide
+});
+
+it("edits the title, phrases and says, and a status change moves status_at", async () => {
+  await seedGuides();
+  const r = await (await g("PATCH", "/shiftnote/draft", { title: "日報を催促する", phrases: ["催促したい"], says: ["ここを押します", "これで完了です"], status: "approved" })).json<any>();
+  expect(r).toMatchObject({ id: "draft", title: "日報を催促する", phrases: ["催促したい"], status: "approved" });
+  expect(r.steps.map((s: any) => s.say)).toEqual(["ここを押します", "これで完了です"]);
+  const row = await env.DB.prepare("SELECT status_at, updated_at FROM guides WHERE app_id = 'shiftnote' AND id = 'draft'").first<any>();
+  expect(row.status_at).toBeGreaterThan(10);
+  expect(row.updated_at).toBeGreaterThan(10);
+  // a text-only edit leaves status_at alone
+  await g("PATCH", "/shiftnote/remind", { title: "日報のリマインド" });
+  const kept = await env.DB.prepare("SELECT status_at, updated_at, title FROM guides WHERE app_id = 'shiftnote' AND id = 'remind'").first<any>();
+  expect(kept).toMatchObject({ status_at: 10, title: "日報のリマインド" });
+  expect(kept.updated_at).toBeGreaterThan(10);
+});
+
+it("refuses edits past the limits, says that do not match the steps, and statuses the admin cannot set", async () => {
+  await seedGuides();
+  for (const bad of [
+    { says: ["あ".repeat(61), "x"] },
+    { says: ["一つだけ"] },
+    { says: ["", "x"] },
+    { status: "broken" },
+    { title: "あ".repeat(41) },
+    { title: "" },
+    { phrases: Array.from({ length: 11 }, (_, i) => `言い換え${i}`) },
+    { phrases: ["あ".repeat(41)] },
+    { phrases: "文字列" },
+    {},
+  ]) {
+    const r = await g("PATCH", "/shiftnote/remind", bad);
+    expect(r.status, JSON.stringify(bad)).toBe(400);
+    expect(await r.json<any>()).toHaveProperty("error");
+  }
+  expect((await g("PATCH", "/shiftnote/secret", { status: "disabled" })).status).toBe(404);
+  expect((await g("PATCH", "/zz_other/remind", { status: "disabled" })).status).toBe(404);
+});

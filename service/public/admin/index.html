@@ -50,6 +50,33 @@
       <p class="hint" id="updated"></p>
     </section>
 
+    <section id="guides">
+      <h2>画面の案内</h2>
+      <div class="row">
+        <label for="guide-app">アプリ</label>
+        <select id="guide-app"></select>
+      </div>
+      <p id="guide-stale" class="hint"></p>
+      <table class="guides">
+        <thead><tr><th>題名</th><th>状態</th><th>手順</th><th>確かめた版</th><th>見つからなかった（30日）</th></tr></thead>
+        <tbody id="guide-list"></tbody>
+      </table>
+      <div id="guide-detail" hidden>
+        <h3 id="guide-detail-title"></h3>
+        <label for="guide-title">題名</label>
+        <input id="guide-title" type="text" maxlength="40">
+        <label for="guide-phrases">言い換え（1行に1つ、10個まで）</label>
+        <textarea id="guide-phrases" rows="3"></textarea>
+        <ol id="guide-steps"></ol>
+        <p class="hint">場所と順番はここでは直せません（学び直すと変わります）。</p>
+        <div class="row">
+          <button id="guide-use" type="button" class="secondary">使う</button>
+          <button id="guide-off" type="button" class="secondary">使わない</button>
+          <button id="guide-save" type="button">保存</button>
+        </div>
+      </div>
+    </section>
+
     <section>
       <h2>今月の利用額</h2>
       <table class="usage">

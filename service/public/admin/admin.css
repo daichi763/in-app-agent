@@ -25,3 +25,17 @@ th, td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line
 #message { min-height: 1.6em; margin: 0 0 12px; font-weight: 600; }
 #message.error { color: #b42318; }
 #message.ok { color: var(--ok); }
+h3 { font-size: 15px; margin: 20px 0 8px; }
+select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+.guides td:nth-child(n+3), .guides th:nth-child(n+3) { text-align: right; }
+.guides button.link { background: none; color: var(--accent); padding: 0; font-weight: 600; text-align: left; }
+.status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #eef0f4; color: var(--muted); white-space: nowrap; }
+.status.approved { color: var(--ok); background: #e7f5ee; }
+.status.broken, .status.stale { color: var(--warn); background: #fdf1e3; }
+#guide-stale { color: var(--warn); }
+#guide-detail { border-top: 1px solid var(--line); margin-top: 16px; }
+#guide-detail label { display: block; margin-top: 10px; font-size: 13px; }
+#guide-detail input[type="text"], #guide-detail textarea { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+#guide-steps { padding-left: 20px; }
+#guide-steps li { margin: 10px 0; }
+#guide-steps .where { color: var(--muted); font-size: 13px; }

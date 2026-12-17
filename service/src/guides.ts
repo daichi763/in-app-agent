@@ -213,3 +213,106 @@ export async function recordMiss(env: Env, p: Passport, guideId: string, step: n
 export async function purgeMisses(env: Env, now: number): Promise<void> {
   await env.DB.prepare("DELETE FROM guide_misses WHERE at < ?").bind(now - 30 * DAY_MS).run();
 }
+
+// ---------- the admin screen ----------
+
+export type AdminGuideRow = {
+  id: string; title: string; status: GuideStatus; steps: number;
+  learned_version: string | null; learned_at: number | null; verified_version: string | null; misses: number;
+};
+export type AdminGuideDetail = Omit<AdminGuideRow, "steps"> & {
+  phrases: string[];
+  related_action: string | null;
+  steps: { page: string; target: { id: string; label: string; description: string; kind: "one" | "scope" } | null; say: string; advance: "click" | "next"; misses: number }[];
+};
+export type GuidePatch = { status?: "approved" | "disabled"; title?: string; phrases?: string[]; says?: string[] };
+
+export const GUIDE_LIMITS = { say: 60, title: 40, phrases: 10, phrase: 40 } as const;
+
+const stepCount = (steps: string) => {
+  try {
+    const s = JSON.parse(steps);
+    return Array.isArray(s) ? s.length : 0;
+  } catch {
+    return 0;
+  }
+};
+
+/** The guides of one app (the first registered app when none is named), with 30 days of misses. */
+export async function adminGuideList(env: Env, appId: string | null, now: number) {
+  const apps = (await env.DB.prepare("SELECT app_id, manifest_version FROM apps ORDER BY app_id").all<{ app_id: string; manifest_version: string | null }>()).results;
+  const app = appId ?? apps[0]?.app_id ?? null;
+  const current = apps.find((a) => a.app_id === app)?.manifest_version ?? null;
+  if (app === null) return { apps, app, current_version: null, stale: 0, guides: [] as AdminGuideRow[] };
+  const rows = await env.DB.prepare(
+    `SELECT g.id, g.title, g.status, g.steps, g.learned_version, g.learned_at, g.verified_version,
+       (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = g.app_id AND m.guide_id = g.id AND m.at >= ?2) AS misses
+     FROM guides g WHERE g.app_id = ?1 ORDER BY g.id`,
+  )
+    .bind(app, now - 30 * DAY_MS)
+    .all<Omit<AdminGuideRow, "steps"> & { steps: string }>();
+  const guides: AdminGuideRow[] = rows.results.map((r) => ({ ...r, steps: stepCount(r.steps) }));
+  const stale = guides.filter((x) => x.status === "approved" && x.verified_version !== current).length;
+  return { apps, app, current_version: current, stale, guides };
+}
+
+/** One guide with each step's place and misses; null when the app has no such guide (or its row cannot be read). */
+export async function adminGuideDetail(env: Env, appId: string, id: string, now: number): Promise<AdminGuideDetail | null> {
+  const r = await env.DB.prepare("SELECT * FROM guides WHERE app_id = ? AND id = ?").bind(appId, id).first<GuideRow>();
+  if (!r) return null;
+  let g: Guide;
+  try {
+    g = rowToGuide(r);
+  } catch (e) {
+    console.error(`[mimo] guide ${id}: unreadable row (${(e as Error).message})`);
+    return null;
+  }
+  const [targets, misses] = await env.DB.batch([
+    env.DB.prepare("SELECT id, page, label, description, kind, locator FROM guide_targets WHERE app_id = ?").bind(appId),
+    env.DB.prepare("SELECT step, COUNT(*) AS n FROM guide_misses WHERE app_id = ? AND guide_id = ? AND at >= ? GROUP BY step").bind(appId, id, now - 30 * DAY_MS),
+  ]);
+  const byId = new Map((targets.results as TargetRow[]).map((t) => [t.id, t]));
+  const perStep = new Map((misses.results as { step: number; n: number }[]).map((m) => [m.step, m.n]));
+  return {
+    id: g.id,
+    title: g.title,
+    status: g.status,
+    learned_version: g.learned_version ?? null,
+    learned_at: g.learned_at ?? null,
+    verified_version: g.verified_version ?? null,
+    misses: [...perStep.values()].reduce((a, b) => a + b, 0),
+    phrases: g.phrases,
+    related_action: g.related_action ?? null,
+    steps: g.steps.map((s, i) => {
+      const t = byId.get(s.target);
+      return {
+        page: s.page,
+        target: t ? { id: t.id, label: t.label, description: t.description, kind: t.kind } : null,
+        say: s.say,
+        advance: s.advance,
+        misses: perStep.get(i) ?? 0,
+      };
+    }),
+  };
+}
+
+/** Applies an admin's edit. Places and their order never change here (only by learning again). */
+export async function adminGuideUpdate(env: Env, appId: string, id: string, patch: GuidePatch, now: number): Promise<"ok" | "not_found" | "bad_says"> {
+  const r = await env.DB.prepare("SELECT steps FROM guides WHERE app_id = ? AND id = ?").bind(appId, id).first<{ steps: string }>();
+  if (!r) return "not_found";
+  let steps: GuideStep[];
+  try {
+    steps = JSON.parse(r.steps);
+  } catch {
+    return "not_found";
+  }
+  if (patch.says && (!Array.isArray(steps) || patch.says.length !== steps.length)) return "bad_says";
+  const sets: string[] = ["updated_at = ?"];
+  const binds: unknown[] = [now];
+  if (patch.status !== undefined) sets.push("status = ?", "status_at = ?"), binds.push(patch.status, now);
+  if (patch.title !== undefined) sets.push("title = ?"), binds.push(patch.title);
+  if (patch.phrases !== undefined) sets.push("phrases = ?"), binds.push(JSON.stringify(patch.phrases));
+  if (patch.says !== undefined) sets.push("steps = ?"), binds.push(JSON.stringify(steps.map((s, i) => ({ ...s, say: patch.says![i] }))));
+  await env.DB.prepare(`UPDATE guides SET ${sets.join(", ")} WHERE app_id = ? AND id = ?`).bind(...binds, appId, id).run();
+  return "ok";
+}

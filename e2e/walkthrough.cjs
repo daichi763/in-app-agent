@@ -47,6 +47,7 @@ async function boot() {
   const wrangler = path.join(svc, "node_modules/.bin/wrangler");
   execFileSync(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--persist-to", persist], { cwd: svc, env, stdio: "ignore" });
   execFileSync(wrangler, ["d1", "execute", "DB", "--local", "--persist-to", persist, "--file", "scripts/seed-dev.sql"], { cwd: svc, env, stdio: "ignore" });
+  execFileSync(wrangler, ["d1", "execute", "DB", "--local", "--persist-to", persist, "--file", path.join(ROOT, "e2e/guide-missing.sql")], { cwd: svc, env, stdio: "ignore" });
   start("service", wrangler, ["dev", "--port", "8787", "--persist-to", persist, "--var", "AGENT_MODE:rules", "--var", `APP_SECRET_SHIFTNOTE:${SECRET}`, "--var", "TYPING_MS:4", "--var", "ADMIN_TOKEN:e2e-admin-token"], { cwd: svc, env });
   const mock = path.join(ROOT, "apps/shiftnote-mock");
   execFileSync("node", ["scripts/sri.mjs"], { cwd: mock, stdio: "ignore" });
@@ -343,6 +344,36 @@ async function main() {
       await page.locator(".agent-panel.open").waitFor();
       expect((await log()).includes("確認 54"), "再読み込みでログが戻らない");
       expect((await page.evaluate(() => sessionStorage.getItem("mimo:log:shiftnote:other:u9"))) === null, "前の利用者のログが残っている");
+    });
+
+    await check("19. 管理画面で手順の一覧を見て、一言を直して使わないにでき、開き直しても残る", async () => {
+      const admin = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+      try {
+        await admin.goto(`${SERVICE}/admin/`);
+        await admin.locator("#token").fill("e2e-admin-token");
+        await admin.locator("#open").click();
+        await admin.locator("#guides").waitFor({ timeout: 5000 });
+        const row = (title) => admin.locator("#guide-list tr", { hasText: title });
+        await row("打刻修正を承認する").waitFor({ timeout: 5000 });
+        expect((await row("打刻修正を承認する").innerText()).includes("使用中"), "使用中と出ない");
+        await row("見つからない場所の案内").locator("button").click();
+        await admin.locator("#guide-detail:not([hidden])").waitFor({ timeout: 5000 });
+        expect((await admin.locator("#guide-detail").innerText()).includes("ありもしない場所"), "場所の名前が出ない");
+        await admin.locator("#guide-detail .guide-say").first().fill("ここを押します（直しました）");
+        await admin.locator("#guide-save").click();
+        await admin.locator("#message", { hasText: "保存しました" }).waitFor({ timeout: 5000 });
+        await admin.locator("#guide-off").click();
+        await admin.locator("#message", { hasText: "使わない" }).waitFor({ timeout: 5000 });
+        await admin.reload();
+        await admin.locator("#settings:not([hidden])").waitFor({ timeout: 5000 });
+        await row("見つからない場所の案内").waitFor({ timeout: 5000 });
+        expect((await row("見つからない場所の案内").innerText()).includes("使わない"), "使わないと出ない");
+        await row("見つからない場所の案内").locator("button").click();
+        await admin.locator("#guide-detail:not([hidden])").waitFor({ timeout: 5000 });
+        expect((await admin.locator("#guide-detail .guide-say").first().inputValue()) === "ここを押します（直しました）", "直した一言が残っていない");
+      } finally {
+        await admin.close();
+      }
     });
 
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);
