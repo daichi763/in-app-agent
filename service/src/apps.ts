@@ -1,6 +1,7 @@
 // The app registry and the client for an app's /mimo/* endpoints.
 import type { ActionResult, AttentionList, Env, HelpArticle, Manifest, ReadResult } from "./contract";
 import { recordManifestVersion } from "./guides";
+import { onVersionChange } from "./learn-store";
 
 export type AppRecord = { app_id: string; base_url: string; origin: string; secret_name: string };
 
@@ -118,7 +119,11 @@ export async function cachedManifest(env: Env, client: AppClient, who: ManifestV
   const manifest = await client.manifest();
   manifestCache.set(key, { at: Date.now(), manifest });
   // The admin screen compares guides against this; losing it must not lose the manifest.
-  await recordManifestVersion(env, who.app_id, manifest.version, Date.now()).catch((e) => console.error("[mimo] manifest version not saved:", (e as Error).message));
+  const changed = await recordManifestVersion(env, who.app_id, manifest.version, Date.now()).catch((e) => {
+    console.error("[mimo] manifest version not saved:", (e as Error).message);
+    return false;
+  });
+  if (changed) await onVersionChange(env, who.app_id, manifest.version).catch((e) => console.error("[mimo] relearn not queued:", (e as Error).message));
   return manifest;
 }
 

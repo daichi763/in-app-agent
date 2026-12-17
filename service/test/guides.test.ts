@@ -132,6 +132,15 @@ describe("misses", () => {
   const status = async () => (await env.DB.prepare("SELECT status, status_at FROM guides WHERE app_id = 'shiftnote' AND id = 'ok'").first<any>())!;
   beforeEach(async () => {
     await env.DB.prepare("DELETE FROM guide_misses").run();
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name, manifest_version) VALUES ('shiftnote', 'http://app.test', 'http://app.test', 'APP_SECRET_SHIFTNOTE', 'v1')",
+    ).run();
+  });
+
+  it("misses against a guide verified on an older app version do not break it", async () => {
+    await env.DB.prepare("UPDATE apps SET manifest_version = 'v2' WHERE app_id = 'shiftnote'").run();
+    for (const [i, t] of ["t1", "t2", "t3"].entries()) await recordMiss(env, pp(t), "ok", 0, NOW + i);
+    expect((await status()).status).toBe("approved");
   });
 
   it("one tenant alone never breaks a guide", async () => {

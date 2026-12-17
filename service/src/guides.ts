@@ -169,10 +169,12 @@ export function guideForAction(set: GuideSet, action: string): Guide | undefined
 }
 
 /** Remembers the version the app last answered with. Only writes when it changed. */
-export async function recordManifestVersion(env: Env, appId: string, version: string, now: number): Promise<void> {
-  await env.DB.prepare("UPDATE apps SET manifest_version = ?, manifest_seen_at = ? WHERE app_id = ? AND (manifest_version IS NOT ?)")
+/** Saves the app's manifest version. True when it changed. */
+export async function recordManifestVersion(env: Env, appId: string, version: string, now: number): Promise<boolean> {
+  const r = await env.DB.prepare("UPDATE apps SET manifest_version = ?, manifest_seen_at = ? WHERE app_id = ? AND (manifest_version IS NOT ?)")
     .bind(version, now, appId, version)
     .run();
+  return r.meta.changes > 0;
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -201,6 +203,8 @@ export async function recordMiss(env: Env, p: Passport, guideId: string, step: n
   await env.DB.prepare(
     `UPDATE guides SET status = 'broken', status_at = ?1
      WHERE app_id = ?2 AND id = ?3 AND status = 'approved'
+       -- a guide shown from an older version (the manifest cache, a relearn not done yet) is not judged by its misses
+       AND verified_version = (SELECT manifest_version FROM apps WHERE app_id = ?2)
        AND (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = ?2 AND m.guide_id = ?3 AND m.at > guides.status_at AND m.at > ?4) >= ?5
        AND (SELECT COUNT(DISTINCT tenant_id) FROM guide_misses m WHERE m.app_id = ?2 AND m.guide_id = ?3 AND m.at > guides.status_at AND m.at > ?4) >= ?6`,
   )

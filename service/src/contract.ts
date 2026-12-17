@@ -105,5 +105,13 @@ export interface Env {
   DEFAULT_BUDGET_YEN: string;
   /** Delay per character for replies without the AI (tests use 0). */
   TYPING_MS?: string;
+  /** Learner Durable Objects, one per app (learning how the app is used). */
+  LEARNER?: DurableObjectNamespace;
+  /** Cloudflare Browser Run. */
+  BROWSER?: Fetcher;
+  /** Tests and e2e: the draft the AI would return, as JSON. Set: no AI is called. */
+  LEARN_FAKE_DRAFT?: string;
   [secret: `APP_SECRET_${string}`]: string | undefined;
+  /** Learning account login, JSON {"id","password"}, per app. */
+  [secret: `LEARN_LOGIN_${string}`]: string | undefined;
 }
