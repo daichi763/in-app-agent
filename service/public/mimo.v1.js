@@ -622,19 +622,22 @@
     queue = queue.filter((q) => q.id !== p.id);
     batch.done++;
     renderCard();
-    scheduleWake(res.wakeAt);
+    scheduleWake(res.wakeIn);
     if (mode === "active" && !queue.length && !busy) scheduleClose(3500);
   }
 
   // 「後で」にしたカードは、時間が来たら読み直して戻す。タイマーは1本だけ。
+  // 待つ長さはサービスが「あと何ミリ秒」で返す（この端末の時計がずれていても読み直しを繰り返さない）。
   let wakeTimer = null;
   let wakeAt = 0;
-  function scheduleWake(at) {
-    if (!at || (wakeTimer && wakeAt <= at)) return;
+  function scheduleWake(wakeIn) {
+    if (typeof wakeIn !== "number") return;
+    const delay = Math.min(Math.max(wakeIn + 500, 1000), 2 ** 31 - 1); // setTimeout は約24日までしか待てない
+    const at = Date.now() + delay;
+    if (wakeTimer && wakeAt <= at) return;
     clearTimeout(wakeTimer);
     wakeAt = at;
-    // setTimeout は約24日までしか待てない
-    wakeTimer = setTimeout(wake, Math.min(Math.max(at - Date.now(), 0) + 500, 2 ** 31 - 1));
+    wakeTimer = setTimeout(wake, delay);
   }
   async function wake() {
     wakeTimer = null;
@@ -645,7 +648,7 @@
       if (!r.ok) throw new Error(`state ${r.status}`);
       s = await r.json();
     } catch {
-      return void scheduleWake(Date.now() + 60_000); // 少し待って読み直す
+      return void scheduleWake(60_000); // 少し待って読み直す
     }
     const known = new Set(queue.map((q) => q.id));
     const back = (s.openProposals ?? []).filter((c) => !known.has(c.id));
@@ -663,7 +666,7 @@
       }
       updateBadge();
     }
-    scheduleWake(s.wakeAt);
+    scheduleWake(s.wakeIn);
   }
 
   // ---------- 答えの候補 ----------
@@ -1145,7 +1148,7 @@
         enqueue(s.openProposals ?? [], false);
         batch = { total: queue.length, done: 0 };
         updateBadge();
-        scheduleWake(s.wakeAt);
+        scheduleWake(s.wakeIn);
       }
     } catch {
       // 次のきっかけで取り戻す

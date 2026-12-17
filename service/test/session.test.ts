@@ -378,6 +378,8 @@ it("later hides the card from state and login until it wakes", async () => {
   expect(r).toMatchObject({ ok: true, message: "「日報未提出 1名」は3時間後にもう一度お知らせします。", proposalTitle: "日報未提出 1名", remaining: 0 });
   expect(r.wakeAt).toBeGreaterThan(Date.now() + 3 * 3_600_000 - 60_000);
   expect(r.wakeAt).toBeLessThanOrEqual(Date.now() + 3 * 3_600_000);
+  expect(r.wakeIn).toBeGreaterThan(3 * 3_600_000 - 60_000);
+  expect(r.wakeIn).toBeLessThanOrEqual(3 * 3_600_000);
   const s = await state(tok);
   expect(s.openProposals).toEqual([]);
   expect(s.wakeAt).toBe(r.wakeAt);
@@ -391,6 +393,7 @@ it("later hides the card from state and login until it wakes", async () => {
   const woke = await state(tok);
   expect(woke.openProposals.map((p: any) => p.id)).toEqual([c.id]);
   expect(woke.wakeAt).toBeUndefined();
+  expect(woke.wakeIn).toBeUndefined();
 });
 
 it("decline keeps the item away on the next login, and brings it back when its facts change", async () => {
@@ -415,6 +418,26 @@ it("decline still closes when the attention list cannot be read", async () => {
   expect((await state(tok)).openProposals).toEqual([]);
   attentionReply = () => Response.json({ items: [{ ...item, facts: "別の内容" }], total: 1 });
   expect((await login(tok)).find((e) => e.type === "proposals")).toBeUndefined(); // facts unknown: kept away whatever they are
+});
+
+it("declining a card without kind keeps its item away, found by the card's job", async () => {
+  const tok = await passport();
+  await login(tok);
+  const room = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+  await runInDurableObject(room as any, async (obj: any) => {
+    delete obj.room.store.proposals.get("p1").kind; // as an AI card made without source_id
+  });
+  expect((await defer(tok, "p1", "decline")).status).toBe(200);
+  expect((await login(tok)).find((e) => e.type === "proposals")).toBeUndefined();
+});
+
+it("declining a card whose item already left the list keeps nothing back", async () => {
+  const tok = await passport();
+  await login(tok);
+  attentionReply = () => Response.json({ items: [], total: 0 });
+  expect((await defer(tok, "p1", "decline")).status).toBe(200);
+  attentionReply = () => Response.json({ items: [{ ...item, facts: "来月の分" }], total: 1 });
+  expect((await login(tok)).find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
 });
 
 it("a second defer on the same card is refused", async () => {

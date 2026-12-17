@@ -2,7 +2,7 @@
 // the app's manifest and kept in the session. The browser only ever sees ids
 // and labels; the action's params stay here.
 import { Validator } from "@cfworker/json-schema";
-import type { AttentionList, ClientProposal, Manifest, Priority, Proposal, ProposalOption } from "./contract";
+import type { AttentionItem, AttentionList, ClientProposal, Manifest, Priority, Proposal, ProposalOption } from "./contract";
 
 export const LIMITS = { proposals: 5, options: 3, label: 20, title: 40, summary: 300 } as const;
 export const BUILTIN_ACTIONS = ["open_page", "dismiss"] as const;
@@ -124,8 +124,19 @@ export function registerProposals(
         : c.status === "open" && c.title === p.title,
     );
   // A declined item is kept away by its record (which goes once its facts change), not by its card.
+  // The user's own request brings back a card they put off with 「後で」, at once.
+  const snoozedTwin = (p: ProposalInput) =>
+    [...store.proposals.values()].find((c) =>
+      c.status === "open" && c.snoozedUntil !== undefined && c.snoozedUntil > now && (p.kind !== undefined ? c.kind === p.kind : c.title === p.title),
+    );
   const declined = (p: ProposalInput) => !opts.allowClosed && p.kind !== undefined && (store.declined ?? []).some((d) => d.kind === p.kind);
   for (const p of list) {
+    const twin = opts.allowClosed ? snoozedTwin(p) : undefined;
+    if (twin) {
+      delete twin.snoozedUntil;
+      cards.push(toClient(twin));
+      continue;
+    }
     if (shown(p) || declined(p)) {
       skipped.push(p.title);
       continue;
@@ -204,12 +215,14 @@ export function factsKey(facts: string): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
-/** 「断る」: closes the card and, for an item, keeps it away until its facts change (facts unknown: whatever they are). */
-export function declineProposal(store: ProposalStore, p: Proposal, facts: string | undefined, now: number): void {
+/**
+ * 「断る」: closes the card and keeps its item (kind) away until its facts change (facts unknown: whatever they are).
+ * kind: the item the card stands for, when found (null: none, nothing is kept back).
+ */
+export function declineProposal(store: ProposalStore, p: Proposal, facts: string | undefined, now: number, kind: string | null = p.kind ?? null): void {
   p.status = "dismissed";
   p.closedAtLogin = store.logins ?? 0;
-  if (p.kind === undefined) return;
-  const kind = p.kind;
+  if (kind === null) return;
   store.declined = [...(store.declined ?? []).filter((d) => d.kind !== kind), { kind, ...(facts === undefined ? {} : { facts: factsKey(facts) }), at: now }];
 }
 
@@ -218,8 +231,12 @@ export function declineProposal(store: ProposalStore, p: Proposal, facts: string
  * and items whose card waits under 「後で」. A declined item whose facts changed is shown, and its record goes.
  */
 export function withoutSetAside(store: ProposalStore, list: AttentionList, now: number): AttentionList {
-  const snoozed = new Set(openProposals(store).filter((p) => p.snoozedUntil !== undefined && p.snoozedUntil > now).map((p) => p.kind));
+  const waiting = openProposals(store).filter((p) => p.snoozedUntil !== undefined && p.snoozedUntil > now);
+  const snoozed = new Set(waiting.map((p) => p.kind));
+  // A card the AI made without source_id is matched by its job instead.
+  const jobs = new Set(waiting.flatMap((p) => [...cardJobs(p)]));
   const items = list.items.filter((item) => {
+    if (item.suggested_actions.some((a) => jobs.has(jobKey(a.action, a.params)))) return false;
     const rec = store.declined?.find((d) => d.kind === item.id);
     if (rec && rec.facts !== undefined && rec.facts !== factsKey(item.facts)) {
       store.declined = store.declined!.filter((d) => d !== rec);
@@ -228,4 +245,25 @@ export function withoutSetAside(store: ProposalStore, list: AttentionList, now: 
     return !rec && !snoozed.has(item.id);
   });
   return { items, total: Math.max(0, list.total - (list.items.length - items.length)) };
+}
+
+/** Same JSON whatever the key order. */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+/** One job of the app: an action with its params. */
+export const jobKey = (action: string, params: unknown) => `${action}|${stable(params ?? {})}`;
+const NOT_JOBS = new Set<string>([...BUILTIN_ACTIONS, "guide"]);
+/** The app actions a card offers. */
+export function cardJobs(p: Proposal): Set<string> {
+  return new Set(p.options.filter((o) => !NOT_JOBS.has(o.action)).map((o) => jobKey(o.action, o.params)));
+}
+
+/** The attention item a card stands for: by its kind, or (a card without one) by a job they share. */
+export function itemForCard(p: Proposal, items: AttentionItem[]): AttentionItem | undefined {
+  if (p.kind !== undefined) return items.find((i) => i.id === p.kind);
+  const jobs = cardJobs(p);
+  return items.find((i) => i.suggested_actions.some((a) => jobs.has(jobKey(a.action, a.params))));
 }

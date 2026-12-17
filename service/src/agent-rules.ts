@@ -2,7 +2,7 @@
 // Cards come straight from the app's attention list, so the panel keeps working.
 import type { AttentionItem, AttentionList, Emit, Manifest, Trigger } from "./contract";
 import { EMPTY_GUIDES, guideForAction, matchGuide, toClientGuide, type GuideSet } from "./guides";
-import { LIMITS, openProposals, registerProposals, visibleProposals, withoutSetAside, type ProposalInput, type ProposalStore } from "./proposals";
+import { jobKey, LIMITS, openProposals, registerProposals, visibleProposals, withoutSetAside, type ProposalInput, type ProposalStore } from "./proposals";
 
 export type RulesReason = "no_ai" | "budget" | "error";
 
@@ -19,13 +19,7 @@ async function say(emit: Emit, text: string, typingMs: number): Promise<void> {
 
 const BUILTIN = new Set<string>(["open_page", "dismiss"]);
 
-/** Same JSON whatever the key order. */
-function stable(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
-  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`;
-  return JSON.stringify(v);
-}
-const job = (action: string, params: unknown) => `${action}|${stable(params ?? {})}`;
+const job = jobKey;
 
 function toProposal(item: AttentionItem): ProposalInput {
   const options: ProposalInput["options"] = item.suggested_actions.slice(0, LIMITS.options).map((a) =>

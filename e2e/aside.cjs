@@ -152,6 +152,31 @@ async function main() {
       await page.unroute(`${SERVICE}/v1/turn`);
     });
 
+    await check("5. パソコンの時計が1時間進んでいても、戻るまで読み直しを繰り返さない", async () => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await ctx.addInitScript(() => {
+        const real = Date.now.bind(Date);
+        Date.now = () => real() + 3_600_000;
+      });
+      const p3 = await ctx.newPage();
+      const states = [];
+      p3.on("request", (r) => r.method() === "GET" && r.url().startsWith(`${SERVICE}/v1/state`) && states.push(Date.now()));
+      try {
+        await p3.goto(APP);
+        await waitLog("いま対応が必要なことが", p3);
+        await p3.locator(".agent-card-title").waitFor();
+        const t = await title(p3);
+        const before = states.length;
+        await p3.locator('.agent-card-aside [data-aside="later"]').click();
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`, p3);
+        await sleep(3000);
+        expect(states.length - before === 0, `戻る前に /v1/state を ${states.length - before} 回読んだ`);
+        await waitLog(`後回しにしていた「${t}」の時間です。`, p3, 10000);
+      } finally {
+        await ctx.close();
+      }
+    });
+
     expect(!pageErrors.length, `画面のエラー: ${pageErrors.join(" / ")}`);
   } catch (e) {
     if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT }).catch(() => {});

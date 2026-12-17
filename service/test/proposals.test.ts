@@ -220,6 +220,35 @@ describe("later and decline", () => {
     expect(cards[0].options.map((x) => x.label)).toEqual(["承認する"]);
     expect(cards[0].options[0].id).toBe(`${cards[0].id}o1`);
   });
+  it("a snoozed card without kind hides the item that offers the same job", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = registerProposals(s, [{ title: "リマインド", summary: "s", priority: "low", options: [{ label: "送る", action: "send_report_reminders", params: { employee_ids: ["e1"] } }] }], 1).cards[0];
+    snoozeProposal(s.proposals.get(c.id)!, 1, SNOOZE_MS);
+    const job = (ids: string[]): AttentionList => ({ items: [{ id: "rep:x", kind: "reports", priority: "low", title: "日報", facts: "f", suggested_actions: [{ action: "send_report_reminders", label: "送る", params: { employee_ids: ids } }] }], total: 1 });
+    expect(withoutSetAside(s, job(["e1"]), 2).items).toEqual([]);
+    expect(withoutSetAside(s, job(["e2"]), 2).items).toHaveLength(1);
+    expect(withoutSetAside(s, job(["e1"]), 1 + SNOOZE_MS).items).toHaveLength(1);
+  });
+  it("declining with an explicit kind records it; with null records nothing", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const a = registerProposals(s, [{ ...input(), kind: undefined }], 1).cards[0];
+    declineProposal(s, s.proposals.get(a.id)!, "f", 2, "rep:e1");
+    expect(s.declined).toEqual([{ kind: "rep:e1", facts: factsKey("f"), at: 2 }]);
+    const b = card(s, "rep:e9");
+    declineProposal(s, s.proposals.get(b.id)!, undefined, 3, null);
+    expect(s.proposals.get(b.id)!.status).toBe("dismissed");
+    expect(s.declined!.map((d) => d.kind)).toEqual(["rep:e1"]);
+  });
+  it("a user's own request brings a snoozed card back at once", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    const c = card(s);
+    snoozeProposal(s.proposals.get(c.id)!, 1000, SNOOZE_MS);
+    expect(registerProposals(s, [input()], 2000).cards).toEqual([]);
+    const r = registerProposals(s, [input()], 2000, { allowClosed: true });
+    expect(r.cards.map((x) => x.id)).toEqual([c.id]);
+    expect(s.proposals.get(c.id)!.snoozedUntil).toBeUndefined();
+    expect(visibleProposals(s, 2000).map((p) => p.id)).toEqual([c.id]);
+  });
   it("factsKey is 8 hex digits and stable", () => {
     expect(factsKey("a")).toMatch(/^[0-9a-f]{8}$/);
     expect(factsKey("a")).toBe(factsKey("a"));

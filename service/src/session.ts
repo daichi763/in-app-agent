@@ -13,7 +13,7 @@ import { anthropicDriver, openaiClient, openaiDriver } from "./drivers";
 import { anthropicModelClient } from "./model";
 import type { Provider } from "./models";
 import {
-  declineProposal, KEEP_DECLINED, nextWake, paramsFit, snoozeProposal, SNOOZE_MS, toClient, visibleProposals,
+  declineProposal, itemForCard, KEEP_DECLINED, nextWake, paramsFit, snoozeProposal, SNOOZE_MS, toClient, visibleProposals,
   type Declined, type ProposalStore,
 } from "./proposals";
 import { redact } from "./redact";
@@ -33,6 +33,9 @@ export const CALLER_HEADER = "X-Mimo-Caller";
 /** Durable Object names: a JSON array, so ids that contain ":" cannot collide. */
 export const roomName = (appId: string, tenantId: string, userId: string) => JSON.stringify(["room", appId, tenantId, userId]);
 export const hubName = (appId: string, tenantId: string) => JSON.stringify(["hub", appId, tenantId]);
+
+/** When the next 「後で」 card comes back: wakeIn (ms from now) is what the widget waits on, since its clock may be off. */
+const wakeFields = (wakeAt: number | undefined, now: number) => (wakeAt === undefined ? {} : { wakeAt, wakeIn: wakeAt - now });
 
 const emptyRoom = (): Room => ({ messages: [], notes: [], store: { seq: 0, proposals: new Map() }, lastActive: 0 });
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -205,7 +208,8 @@ export class MimoSession extends DurableObject<Env> {
         }
       }
       if (close && o.action === "dismiss") {
-        declineProposal(this.room.store, p, await this.factsOf(caller, p.kind), Date.now());
+        const found = await this.itemOf(caller, p);
+        declineProposal(this.room.store, p, found.facts, Date.now(), found.kind);
       } else if (close) {
         p.status = "done";
         p.closedAtLogin = this.room.store.logins ?? 0;
@@ -234,29 +238,33 @@ export class MimoSession extends DurableObject<Env> {
         message = `「${p.title}」は3時間後にもう一度お知らせします。`;
         await this.log(caller.passport, p, "後で", "later", { ok: true, message });
       } else {
-        declineProposal(this.room.store, p, await this.factsOf(caller, p.kind), Date.now());
+        const found = await this.itemOf(caller, p);
+        declineProposal(this.room.store, p, found.facts, Date.now(), found.kind);
         message = p.kind === undefined ? `「${p.title}」はもう出しません。` : `「${p.title}」はもう出しません。内容が変わったらお知らせします。`;
         await this.log(caller.passport, p, "断る", "dismiss", { ok: true, message });
       }
       await this.save();
       const t = Date.now();
       const wakeAt = nextWake(this.room.store, t);
-      return json({ ok: true, message, proposalTitle: p.title, remaining: visibleProposals(this.room.store, t).length, ...(wakeAt !== undefined ? { wakeAt } : {}) });
+      return json({ ok: true, message, proposalTitle: p.title, remaining: visibleProposals(this.room.store, t).length, ...wakeFields(wakeAt, t) });
     } finally {
       this.inFlight.delete(p.id);
     }
   }
 
-  /** The app's text for an item now, to tell later whether it changed. Unknown when it cannot be read. */
-  private async factsOf(caller: Caller, kind: string | undefined): Promise<string | undefined> {
-    if (kind === undefined) return undefined;
+  /**
+   * The item a card stands for, and its text now, to tell later whether it changed.
+   * Gone from a list that could be read: nothing to keep back. List unreadable: the card's kind, text unknown.
+   */
+  private async itemOf(caller: Caller, p: Proposal): Promise<{ kind: string | null; facts?: string }> {
     try {
       const { items } = await new AppClient(caller.app, caller.token).attention();
-      return items.find((i) => i.id === kind)?.facts;
+      const item = itemForCard(p, items);
+      return item ? { kind: item.id, facts: item.facts } : { kind: null };
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
       console.error("[defer] attention", e.status, e.message);
-      return undefined;
+      return { kind: p.kind ?? null };
     }
   }
 
@@ -274,7 +282,7 @@ export class MimoSession extends DurableObject<Env> {
     const b = await budgetStatus(this.env, app_id, tenant_id, Date.now(), { claimAlert: false });
     const now = Date.now();
     const wakeAt = nextWake(this.room.store, now);
-    return json({ openProposals: visibleProposals(this.room.store, now).map(toClient), ...(wakeAt !== undefined ? { wakeAt } : {}), budget: { used: b.used, cap: b.cap } });
+    return json({ openProposals: visibleProposals(this.room.store, now).map(toClient), ...wakeFields(wakeAt, now), budget: { used: b.used, cap: b.cap } });
   }
 
   /** 30 days after the last activity the room forgets everything. */
