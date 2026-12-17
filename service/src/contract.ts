@@ -1,5 +1,6 @@
 // Shapes shared by the service, the app endpoints (/mimo/*) and the browser widget.
 // Every other module takes its types from here.
+import type { ClientGuide } from "./guides";
 
 export type JsonSchema = Record<string, unknown>;
 export type Priority = "high" | "normal" | "low";
@@ -84,6 +85,7 @@ export type AgentEvent =
   | { type: "error"; text: string }
   | { type: "budget"; level: 80 | 100; upgradeUrl?: string }
   | { type: "silent" }
+  | { type: "guide"; guide: ClientGuide }
   | { type: "done" };
 export type Emit = (e: AgentEvent) => void;
 

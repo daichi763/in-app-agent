@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Manifest } from "../src/contract";
-import { guideForAction, loadGuideSet, toClientGuide, type Guide, type Target } from "../src/guides";
-import { M } from "./fixtures";
+import { findPlaces, guideForAction, loadGuideSet, toClientGuide, type Guide, type Target } from "../src/guides";
+import { GUIDES, M } from "./fixtures";
 
 const allPages = M.pages;
 const m = (version: string, pages: Manifest["pages"]): Manifest => ({ ...M, version, pages });
@@ -98,4 +98,11 @@ it("ignores broken JSON in a row instead of failing the turn", async () => {
   expect(set.guides.map((g) => g.id)).toEqual(["ok"]);
   expect(err).toHaveBeenCalled();
   err.mockRestore();
+});
+
+it("finds places by the words of a query in their label, description and page name", () => {
+  expect(findPlaces("従業員 検索", GUIDES, M)[0].target_id).toBe("employees.search");
+  expect(findPlaces("承認、打刻", GUIDES, M).map((p) => p.target_id)).toContain("attendance.approve");
+  expect(findPlaces("天気", GUIDES, M)).toEqual([]);
+  expect(findPlaces("勤怠", GUIDES, M)[0]).toEqual({ target_id: "attendance.approve", label: "承認ボタン", page: "勤怠", description: "打刻修正の申請の行にある承認ボタン" });
 });

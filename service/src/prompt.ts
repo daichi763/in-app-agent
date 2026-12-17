@@ -3,6 +3,7 @@
 import type { Manifest, Page, Proposal, Trigger, View } from "./contract";
 import { redact } from "./redact";
 import { BUILTIN_ACTIONS, SOURCE_ID_MAX } from "./proposals";
+import type { GuideSet } from "./guides";
 
 export type Tool = {
   name: string;
@@ -14,7 +15,25 @@ export type Tool = {
 /** Never sent to the AI by any app (design: data policy). Apps add their own with restricted_topics. */
 const FIXED_RESTRICTED = ["健康にかかわる理由", "相談の本文", "連絡先", "給与・単価", "住所", "生年月日"];
 
-export function buildSystem(m: Manifest): string {
+export function buildSystem(m: Manifest, guides?: GuideSet): string {
+  return baseSystem(m) + guideSection(guides);
+}
+
+/** Only ids, titles and phrases: places and step text never go to the AI. Empty without guides, so the prompt stays the same. */
+function guideSection(set?: GuideSet): string {
+  if (!set?.guides.length) return "";
+  const list = set.guides.map((g) => `- ${g.id}: ${g.title}${g.phrases.length ? `（言い換え: ${g.phrases.join("、")}）` : ""}`).join("\n");
+  return `
+
+# 画面の案内（start_guide に使う）
+- 画面のどこを操作すればよいか迷いそうな質問で、合う手順があれば、短い一言（「一緒にやりましょう」程度）と start_guide で応える。案内を始めたら、手順をことばで繰り返さない。
+- 文で答えれば足りる質問（用語の意味、数字の確認、1つの操作で済むもの）には案内を出さない。
+- 合う手順がなければ文で答える。関係する場所があれば find_place で探し、見つかれば point_at で一か所だけ指してよい。
+- 「やり方を知りたい」は案内、「やってほしい」は propose_actions のボタン。
+${list}`;
+}
+
+function baseSystem(m: Manifest): string {
   const pages = m.pages.map((p) => `- ${p.id}（${p.name}）: ${p.description}`).join("\n");
   const glossary = m.glossary.length ? m.glossary.map((g) => `- ${g.term}: ${g.meaning}`).join("\n") : "なし";
   const actions = m.actions.map((a) => `- ${a.name}: ${a.description}`).join("\n");
@@ -122,7 +141,33 @@ function proposeTool(m: Manifest): Tool {
 
 const attentionTool = tool("get_attention", "いま対応が必要なことの一覧（急ぐ順）を取得する。", { type: "object", properties: {}, additionalProperties: false });
 
-export function buildTools(m: Manifest, opts: { short: boolean }): Tool[] {
+function guideTools(set: GuideSet): Tool[] {
+  return [
+    tool("start_guide", "保存された手順で、画面の上で一歩ずつ案内を始める。手順は画面の上で進むので、始めた後は説明を続けない。", {
+      type: "object",
+      additionalProperties: false,
+      required: ["guide_id"],
+      properties: { guide_id: { type: "string", enum: set.guides.map((g) => g.id) } },
+    }),
+    tool("find_place", "案内できる画面の場所を、語で探す。見つかった場所は point_at で指せる。", {
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: { query: { type: "string", description: "探す語（空白で区切る）" } },
+    }),
+    tool("point_at", "画面の場所を一か所だけ指す。", {
+      type: "object",
+      additionalProperties: false,
+      required: ["target_id"],
+      properties: {
+        target_id: { type: "string", enum: [...set.targets.keys()] },
+        say: { type: "string", maxLength: 60, description: "指すときの一言（40字くらいまで）" },
+      },
+    }),
+  ];
+}
+
+export function buildTools(m: Manifest, opts: { short: boolean; guides?: GuideSet }): Tool[] {
   if (opts.short) return [attentionTool, proposeTool(m)];
   return [
     ...m.reads.map((r) => tool(r.name, `${r.description}（最大${r.max_rows}行）`, r.params)),
@@ -133,6 +178,7 @@ export function buildTools(m: Manifest, opts: { short: boolean }): Tool[] {
       required: ["q"],
       properties: { q: { type: "string", description: "検索する語" } },
     }),
+    ...(opts.guides?.guides.length ? guideTools(opts.guides) : []),
     proposeTool(m),
   ];
 }

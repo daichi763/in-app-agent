@@ -116,6 +116,22 @@ export function toClientGuide(g: Guide, set: GuideSet, m: Manifest): ClientGuide
   };
 }
 
+/** Places in the offered guides whose label, description or page name holds words of the query; at most 5, best first. */
+export function findPlaces(query: string, set: GuideSet, m: Manifest): { target_id: string; label: string; page: string; description: string }[] {
+  const words = query.split(/[\s、,，。]+/).filter(Boolean);
+  if (!words.length) return [];
+  const scored = [...set.targets.values()].map((t) => {
+    const page = m.pages.find((p) => p.id === t.page)?.name ?? t.page;
+    const hay = `${t.label} ${t.description} ${page}`;
+    return { score: words.filter((w) => hay.includes(w)).length, place: { target_id: t.id, label: t.label, page, description: t.description } };
+  });
+  return scored
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map((x) => x.place);
+}
+
 export function guideForAction(set: GuideSet, action: string): Guide | undefined {
   return set.guides.find((g) => g.related_action === action);
 }

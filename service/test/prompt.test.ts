@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "../src/prompt";
 import type { Proposal } from "../src/contract";
-import { M } from "./fixtures";
+import { EMPTY_GUIDES } from "../src/guides";
+import { GUIDES as set, M } from "./fixtures";
 
 it("builds one tool per read plus the fixed tools, deterministically", () => {
   const t = buildTools(M, { short: false });
@@ -120,4 +121,25 @@ it("tells the AI to fill source_id, not to repeat itself, and to speak only of n
   expect(s).toContain("新しく増えたことだけ");
   expect(s).toContain("言い回しを変えても重ねて出さない");
   expect(s).not.toContain("「未処理の提案」に挙がっているものと同じ内容は、重ねて提示しない。");
+});
+
+it("lists offered guides by id, title and phrases only, and adds the guide tools only with guides on long calls", () => {
+  const s = buildSystem(M, set);
+  expect(s).toContain("# 画面の案内（start_guide に使う）");
+  expect(s).toContain("- approve_corrections: 打刻修正を承認する（言い換え: 打刻の申請を通したい、打刻修正の承認のしかた）");
+  expect(s).toContain("「やり方を知りたい」は案内、「やってほしい」は propose_actions のボタン。");
+  expect(s).not.toContain("承認したい行の"); // no step text
+  expect(s).not.toContain("attendance.approve"); // no places
+  expect(buildSystem(M)).toBe(buildSystem(M, EMPTY_GUIDES)); // unchanged without guides (prompt cache)
+  expect(buildSystem(M)).not.toContain("start_guide");
+  const names = (o: any) => buildTools(M, o).map((t) => t.name);
+  expect(names({ short: false, guides: set })).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "start_guide", "find_place", "point_at", "propose_actions"]);
+  expect(names({ short: true, guides: set })).toEqual(["get_attention", "propose_actions"]);
+  expect(names({ short: false })).not.toContain("start_guide");
+  expect(names({ short: false, guides: EMPTY_GUIDES })).not.toContain("start_guide");
+  const tools = buildTools(M, { short: false, guides: set });
+  expect((tools.find((t) => t.name === "start_guide")!.input_schema as any).properties.guide_id.enum).toEqual(["approve_corrections", "search_employee"]);
+  const point = tools.find((t) => t.name === "point_at")!.input_schema as any;
+  expect(point.properties.target_id.enum).toEqual(["attendance.approve", "attendance.list", "employees.search"]);
+  expect(point.properties.say.maxLength).toBe(60);
 });

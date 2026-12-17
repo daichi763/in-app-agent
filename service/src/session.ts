@@ -6,6 +6,7 @@ import { runLiveWithFallback } from "./agent-live";
 import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
+import { loadGuideSet } from "./guides";
 import type { AgentEvent, Env, Passport, Proposal, Trigger, View } from "./contract";
 import { loadAiSettings } from "./ai-settings";
 import { anthropicDriver, openaiClient, openaiDriver } from "./drivers";
@@ -129,6 +130,7 @@ export class MimoSession extends DurableObject<Env> {
     await runLiveWithFallback({
       trigger, passport, manifest: () => cachedManifest(this.env, client, passport), app: client, driver, routes: JSON.stringify(ai.routes),
       env: this.env, session: this.room, emit, now: () => Date.now(), typingMs, view, rules: () => rules("error"),
+      guides: (m) => loadGuideSet(this.env, passport.app_id, m),
     });
   }
 

@@ -8,6 +8,7 @@ import { runRulesTurn } from "./agent-rules";
 import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
 import { modelInfo, type Provider } from "./models";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prompt";
+import { EMPTY_GUIDES, findPlaces, toClientGuide, type ClientGuide, type GuideSet } from "./guides";
 import { openProposals, registerProposals, validateProposals, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
@@ -80,6 +81,8 @@ export async function runLiveTurn(ctx: {
   typingMs?: number;
   /** The open screen, as the widget saw it. */
   view?: View;
+  /** Guides this user may be offered (none when not given). */
+  guides?: GuideSet;
 }): Promise<void> {
   const { trigger, passport: pp, manifest: m, app, env, session, emit } = ctx;
   const driver = ctx.driver;
@@ -87,8 +90,9 @@ export async function runLiveTurn(ctx: {
   const short = modelInfo(model)?.short ?? false;
   const isAdmin = m.admin_roles.includes(pp.role);
   let emitted = false;
+  const guides = ctx.guides ?? EMPTY_GUIDES;
   const say: Emit = (e) => {
-    if (e.type === "text" || e.type === "proposals") emitted = true;
+    if (e.type === "text" || e.type === "proposals" || e.type === "guide") emitted = true;
     emit(e);
   };
 
@@ -131,8 +135,8 @@ export async function runLiveTurn(ctx: {
     session.provider = driver.provider;
   }
 
-  const system = buildSystem(m);
-  const tools = buildTools(m, { short });
+  const system = buildSystem(m, guides);
+  const tools = buildTools(m, { short, guides });
   const shownTitles: string[] = [];
   let spoken = "";
 
@@ -208,6 +212,7 @@ export async function runLiveTurn(ctx: {
         const also = skipped.length ? `（${dup}）はすでに出ているので、重ねて出していません。` : "";
         return result(`提案カードを表示しました（${cards.map((c) => c.title).join("、")}）。${also}ユーザーの選択を待っています。`);
       }
+      if (u.name === "start_guide" || u.name === "point_at" || u.name === "find_place") return guideTool(u, result);
       emit({ type: "status", text: "確認しています…" });
       if (u.name === "get_attention") return result(JSON.stringify(await app.attention()));
       if (u.name === "search_help") {
@@ -220,6 +225,41 @@ export async function runLiveTurn(ctx: {
     } catch (e) {
       return result(String((e as Error).message ?? e), true);
     }
+  }
+
+  /** The guide tools only reach the offered guides; they change no data and call no app. */
+  function guideTool(u: ToolUse, result: (content: string, isError?: boolean) => ToolResult): ToolResult {
+    const input = (u.input ?? {}) as Record<string, unknown>;
+    if (short || !guides.guides.length) return result(`不明なツール: ${u.name}`, true);
+    if (u.name === "start_guide") {
+      const g = guides.guides.find((x) => x.id === input.guide_id);
+      if (!g) return result("guide_id は一覧にある手順の id にしてください。", true);
+      say({ type: "guide", guide: toClientGuide(g, guides, m) });
+      return result(`案内を始めました（${g.title}）。手順は画面の上で進むので、続けて説明しないでください。`);
+    }
+    if (u.name === "find_place") {
+      if (typeof input.query !== "string" || !input.query.trim()) return result("query（探す語）が必要です。", true);
+      const found = findPlaces(input.query, guides, m);
+      return result(found.length ? JSON.stringify(found) : "見つかりませんでした。");
+    }
+    const t = typeof input.target_id === "string" ? guides.targets.get(input.target_id) : undefined;
+    if (!t) return result("target_id は案内できる場所の id にしてください。", true);
+    if (input.say !== undefined && (typeof input.say !== "string" || !input.say.trim() || input.say.length > 60)) return result("say は60文字までの文にしてください。", true);
+    const p = m.pages.find((x) => x.id === t.page);
+    if (!p) return result("この場所の画面はいま使えません。", true);
+    const guide: ClientGuide = {
+      id: "",
+      title: t.label,
+      point: true,
+      steps: [{
+        page: p.path === undefined ? { id: p.id, name: p.name } : { id: p.id, name: p.name, path: p.path },
+        target: { id: t.id, label: t.label, kind: t.kind, locator: t.locator },
+        say: (input.say as string | undefined) ?? t.label,
+        advance: "next",
+      }],
+    };
+    say({ type: "guide", guide });
+    return result(`${t.label}を指しました。`);
   }
 }
 
@@ -242,7 +282,12 @@ function redactTrigger(t: Trigger): Trigger {
  * shown it only ends the turn (no second greeting, no second set of cards).
  */
 export async function runLiveWithFallback(
-  ctx: Omit<Parameters<typeof runLiveTurn>[0], "manifest"> & { manifest: () => Promise<Manifest>; rules: () => Promise<void> },
+  ctx: Omit<Parameters<typeof runLiveTurn>[0], "manifest" | "guides"> & {
+    manifest: () => Promise<Manifest>;
+    rules: () => Promise<void>;
+    /** Guides for this manifest; none when they cannot be read. */
+    guides?: (m: Manifest) => Promise<GuideSet>;
+  },
 ): Promise<void> {
   let manifest: Manifest;
   try {
@@ -253,13 +298,21 @@ export async function runLiveWithFallback(
     ctx.emit({ type: "notice", text: "アプリに接続できなかったため、いまは応答できません。少し待ってからもう一度お試しください。" });
     return;
   }
+  let guides = EMPTY_GUIDES;
+  if (ctx.guides) {
+    try {
+      guides = await ctx.guides(manifest);
+    } catch (e) {
+      console.error("[live] guides", e);
+    }
+  }
   let shown = false;
   const emit: Emit = (e) => {
-    if (e.type === "text" || e.type === "proposals") shown = true;
+    if (e.type === "text" || e.type === "proposals" || e.type === "guide") shown = true;
     ctx.emit(e);
   };
   try {
-    await runLiveTurn({ ...ctx, manifest, emit });
+    await runLiveTurn({ ...ctx, manifest, emit, guides });
   } catch (e) {
     console.error("[live]", e);
     if (shown) {

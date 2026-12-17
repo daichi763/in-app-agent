@@ -6,7 +6,8 @@ import { anthropicDriver, openaiDriver, type OpenAIClient, type OpenAIResponse }
 import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
 import type { ProposalStore } from "../src/proposals";
-import { M } from "./fixtures";
+import { GUIDES as set, M } from "./fixtures";
+import type { GuideSet } from "../src/guides";
 
 type Block = Record<string, unknown>;
 const msg = (content: Block[], stop_reason: string, model = "claude-sonnet-5-5", usage = { input_tokens: 100, output_tokens: 10 }) =>
@@ -40,13 +41,13 @@ const app = (over: Partial<AppPort> = {}): AppPort => ({
 });
 
 let n = 0;
-async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string; view?: View } = {}) {
+async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string; view?: View; guides?: GuideSet } = {}) {
   const tenant = opts.tenant ?? `live${++n}`;
   const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: opts.role ?? "manager", exp: 2e9 };
   const session = opts.session ?? { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
   const events: AgentEvent[] = [];
   const s = scripted(replies);
-  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), driver: anthropicDriver(s.client), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view });
+  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), driver: anthropicDriver(s.client), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view, guides: opts.guides });
   return { events, calls: s.calls, session, tenant };
 }
 
@@ -368,4 +369,54 @@ it("after a dismiss, the user's own request gets the card again", async () => {
   expect(ev.events.filter((e) => e.type === "proposals")).toEqual([]);
   const asked = await turn({ kind: "user_message", text: "やっぱりリマインドしたい" }, [msg([withId("t3")], "tool_use"), msg([text("こちらです。")], "end_turn")], { session });
   expect(asked.events.find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+});
+
+it("start_guide sends the guide to the widget and tells the AI to stop explaining", async () => {
+  const r = await turn({ kind: "user_message", text: "打刻修正はどこで承認しますか" },
+    [msg([text("一緒にやりましょう。"), use("g1", "start_guide", { guide_id: "approve_corrections" })], "tool_use"), msg([], "end_turn")], { guides: set });
+  expect(r.events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "approve_corrections", title: "打刻修正を承認する", steps: [{ say: "承認したい行の［承認］を押します" }, { advance: "next" }] } });
+  expect(JSON.stringify(r.calls[1].messages.at(-1))).toContain("案内を始めました（打刻修正を承認する）");
+  expect(r.calls[0].system.map((b: any) => b.text).join("")).toContain("# 画面の案内（start_guide に使う）");
+});
+
+it("refuses an unknown guide or a target outside the offered guides", async () => {
+  const r = await turn({ kind: "user_message", text: "案内して" },
+    [msg([use("g1", "start_guide", { guide_id: "nope" }), use("g2", "point_at", { target_id: "x.y" })], "tool_use"), msg([text("すみません。")], "end_turn")], { guides: set });
+  const content = r.calls[1].messages.at(-1).content;
+  expect(content[0]).toMatchObject({ tool_use_id: "g1", is_error: true });
+  expect(content[1]).toMatchObject({ tool_use_id: "g2", is_error: true });
+  expect(r.events.filter((e) => e.type === "guide")).toEqual([]);
+});
+
+it("point_at sends a one-step guide marked point; find_place returns matching places", async () => {
+  const r = await turn({ kind: "user_message", text: "従業員はどこで探せますか" },
+    [msg([use("f1", "find_place", { query: "承認" })], "tool_use"),
+     msg([use("p1", "point_at", { target_id: "employees.search", say: "ここで探せます" })], "tool_use"),
+     msg([text("こちらです。")], "end_turn")], { guides: set });
+  expect(JSON.stringify(r.calls[1].messages.at(-1))).toContain("attendance.approve");
+  expect(r.events.find((e) => e.type === "guide")).toEqual({
+    type: "guide",
+    guide: { id: "", title: "従業員の検索欄", point: true, steps: [{ page: { id: "employees", name: "従業員" }, target: { id: "employees.search", label: "従業員の検索欄", kind: "one", locator: { role: "textbox", name: "従業員を検索" } }, say: "ここで探せます", advance: "next" }] },
+  });
+  expect(JSON.stringify(r.calls[2].messages.at(-1))).toContain("従業員の検索欄を指しました。");
+});
+
+it("find_place says so when nothing matches", async () => {
+  const r = await turn({ kind: "user_message", text: "天気は" },
+    [msg([use("f1", "find_place", { query: "天気" })], "tool_use"), msg([text("分かりません。")], "end_turn")], { guides: set });
+  expect(JSON.stringify(r.calls[1].messages.at(-1))).toContain("見つかりませんでした。");
+});
+
+it("runLiveWithFallback reads the guides for the manifest and hands them to the turn", async () => {
+  const events: AgentEvent[] = [];
+  const s = scripted([msg([use("g1", "start_guide", { guide_id: "search_employee" })], "tool_use"), msg([], "end_turn")]);
+  const passport: Passport = { app_id: "shiftnote", tenant_id: `live${++n}`, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
+  let seen: unknown;
+  await runLiveWithFallback({
+    trigger: { kind: "user_message", text: "スタッフを見つけたい" }, passport, manifest: async () => M, app: app(), driver: anthropicDriver(s.client), env,
+    session: { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore }, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
+    guides: async (m) => ((seen = m), set), rules: async () => {},
+  });
+  expect(seen).toBe(M);
+  expect(events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "search_employee" } });
 });
