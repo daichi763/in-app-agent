@@ -8,6 +8,12 @@ if (!fs.existsSync(vars)) {
   fs.copyFileSync("service/.dev.vars.example", vars);
   console.log(`${vars} を .dev.vars.example から作りました`);
 }
+// The demo app's learning account (built into the mock; no real person's data), so 使い方の学習 works out of the box.
+if (!/^LEARN_LOGIN_SHIFTNOTE=/m.test(fs.readFileSync(vars, "utf8"))) {
+  const text = fs.readFileSync(vars, "utf8");
+  fs.appendFileSync(vars, `${text.endsWith("\n") || !text ? "" : "\n"}LEARN_LOGIN_SHIFTNOTE='{"id":"learner@example.com","password":"learn-pass"}'\n`);
+  console.log(`${vars} にデモの学習用アカウント（LEARN_LOGIN_SHIFTNOTE）を足しました`);
+}
 
 const extra = process.env.AGENT_MODE ? ["--", "--var", `AGENT_MODE:${process.env.AGENT_MODE}`] : [];
 const procs = [

@@ -27,3 +27,8 @@ INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, st
    '[{"page":"employees","target":"employees.search","say":"ここに名前を入れると絞り込めます","advance":"next"}]',
    '["employees"]', NULL, 'approved', NULL, NULL, '2026-12-17.1', 0, 0)
 ON CONFLICT (app_id, id) DO NOTHING;
+
+-- デモの学習用アカウント（モックに組み込みの「学習用」の会社）。管理画面で変えたら、それを残す。
+INSERT INTO learn_accounts (app_id, login_url, tenant_id, user_id, updated_at)
+VALUES ('shiftnote', 'http://localhost:5173/login', 'learn', 'learner', 0)
+ON CONFLICT (app_id) DO NOTHING;
