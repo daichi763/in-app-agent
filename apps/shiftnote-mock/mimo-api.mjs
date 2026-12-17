@@ -6,6 +6,14 @@ import { verifyPassport, PassportError } from "./passport.mjs";
 
 export const APP_ID = "shiftnote";
 export const TENANT_ID = "demo";
+/** 学習用アカウント。デモと同じ架空のデータを見る、個人情報のない会社。 */
+export const LEARN = {
+  tenant_id: "learn",
+  user_id: "learner",
+  name: "学習用",
+  login_id: process.env.LEARN_ID || "learner@example.com",
+  password: process.env.LEARN_PASSWORD || "learn-pass",
+};
 const MAX_ROWS = 20;
 
 const ids = { type: "array", items: { type: "string", maxLength: 50 }, minItems: 1, maxItems: 50 };
@@ -270,7 +278,7 @@ export function authenticate(req, secret) {
   const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
   try {
     const p = verifyPassport(token, secret);
-    if (p.app_id !== APP_ID || p.tenant_id !== TENANT_ID) return [403, { error: "forbidden" }];
+    if (p.app_id !== APP_ID || (p.tenant_id !== TENANT_ID && p.tenant_id !== LEARN.tenant_id)) return [403, { error: "forbidden" }];
     return p;
   } catch (e) {
     if (e instanceof PassportError) return [401, { error: e.code }];

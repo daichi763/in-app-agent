@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ログイン | シフトノート</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #f4f5f8; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+  form { background: #fff; padding: 32px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); width: 320px; display: grid; gap: 14px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  label { display: grid; gap: 4px; font-size: 14px; }
+  input { padding: 8px 10px; border: 1px solid #ccd; border-radius: 6px; font-size: 15px; }
+  button { padding: 10px; border: 0; border-radius: 6px; background: #3a5bd9; color: #fff; font-size: 15px; cursor: pointer; }
+  #error { color: #c62828; font-size: 13px; min-height: 1em; margin: 0; }
+</style>
+</head>
+<body>
+<form id="login">
+  <h1>シフトノート</h1>
+  <label>ID（メールアドレス）<input name="id" type="email" autocomplete="username" required></label>
+  <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+  <p id="error" role="alert"></p>
+  <button type="submit">ログイン</button>
+</form>
+<script>
+  document.getElementById("login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const r = await fetch("/api/login", { method: "POST", body: JSON.stringify({ id: f.get("id"), password: f.get("password") }) });
+    if (r.ok) return location.assign("/");
+    document.getElementById("error").textContent = (await r.json().catch(() => ({}))).message || "ログインできませんでした。";
+  });
+</script>
+</body>
+</html>

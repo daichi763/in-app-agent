@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as store from "./store.mjs";
 import { signPassport, signedHeaders } from "./passport.mjs";
-import { APP_ID, MANIFEST, TENANT_ID, act, attention, authenticate, helpSearch, read, resetActions } from "./mimo-api.mjs";
+import { APP_ID, LEARN, MANIFEST, TENANT_ID, act, attention, authenticate, helpSearch, read, resetActions } from "./mimo-api.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "public");
@@ -25,6 +25,7 @@ async function readJson(req) {
     throw Object.assign(new Error("bad json"), { status: 400 });
   }
 }
+const isLearner = (req) => /(?:^|;\s*)sn_user=learner(?:;|$)/.test(req.headers.cookie ?? "");
 function sendJson(res, code, data) {
   res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
@@ -59,9 +60,12 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
 
   async function mimo(req, res, url) {
     if (req.method === "POST" && url.pathname === "/mimo/token") {
-      // デモなので Cookie は見ない。本番はログイン中の利用者から作る。
+      // 学習用アカウントでログインしていればその人、そうでなければデモの利用者（森）。
       const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-      const token = signPassport({ app_id: APP_ID, tenant_id: TENANT_ID, user_id: userId(), name: "森", role: "manager", exp }, secret);
+      const who = isLearner(req)
+        ? { tenant_id: LEARN.tenant_id, user_id: LEARN.user_id, name: LEARN.name }
+        : { tenant_id: TENANT_ID, user_id: userId(), name: "森" };
+      const token = signPassport({ app_id: APP_ID, ...who, role: "manager", exp }, secret);
       return sendJson(res, 200, { token, exp });
     }
     const who = authenticate(req, secret);
@@ -108,6 +112,12 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
         if (out.ok) for (const b of browsers) b.write(`data: ${JSON.stringify({ kind: "changed" })}\n\n`);
         return sendJson(res, 200, out);
       }
+      if (req.method === "POST" && url.pathname === "/api/login") {
+        const { id, password } = await readJson(req);
+        if (id !== LEARN.login_id || password !== LEARN.password) return sendJson(res, 401, { ok: false, message: "ID かパスワードが違います。" });
+        res.setHeader("Set-Cookie", "sn_user=learner; HttpOnly; SameSite=Lax; Path=/");
+        return sendJson(res, 200, { ok: true });
+      }
       if (req.method === "POST" && url.pathname === "/api/simulate") {
         const { kind } = await readJson(req);
         const evt = store.simulate(kind);
@@ -122,7 +132,7 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
         return sendJson(res, 200, { ok: true });
       }
       if (req.method === "GET") {
-        const rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).replace(/^\/+/, "");
+        const rel = url.pathname === "/" ? "index.html" : url.pathname === "/login" ? "login.html" : decodeURIComponent(url.pathname).replace(/^\/+/, "");
         const file = path.resolve(PUBLIC, rel);
         if (!file.startsWith(PUBLIC + path.sep)) return sendJson(res, 403, {});
         const data = await fs.readFile(file).catch(() => null);

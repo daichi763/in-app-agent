@@ -114,3 +114,32 @@ test("events are signed over time, method, path and body (as the service checks)
   assert.equal(h["X-Mimo-Timestamp"], "100");
   assert.equal(h["X-Mimo-Signature"], createHmac("sha256", "k").update(`100.POST./v1/events.${body}`).digest("hex"));
 });
+
+const payload = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url"));
+
+test("the learning account logs in and gets its own passport", async () => {
+  const bad = await fetch(base + "/api/login", { method: "POST", body: JSON.stringify({ id: "learner@example.com", password: "x" }) });
+  assert.equal(bad.status, 401);
+  const ok = await fetch(base + "/api/login", { method: "POST", body: JSON.stringify({ id: "learner@example.com", password: "learn-pass" }) });
+  assert.equal(ok.status, 200);
+  const cookie = ok.headers.get("set-cookie");
+  assert.match(cookie, /sn_user=learner/);
+  assert.match(cookie, /HttpOnly/);
+  const t = await (await fetch(base + "/mimo/token", { method: "POST", headers: { cookie: "sn_user=learner" } })).json();
+  assert.deepEqual([payload(t.token).tenant_id, payload(t.token).user_id], ["learn", "learner"]);
+  const plain = await (await fetch(base + "/mimo/token", { method: "POST" })).json();
+  assert.equal(payload(plain.token).tenant_id, "demo");
+});
+
+test("the learning account can read the manifest; other tenants still cannot", async () => {
+  assert.equal((await call("/mimo/manifest", { auth: token({ tenant_id: "learn", user_id: "learner" }) })).status, 200);
+  assert.equal((await call("/mimo/manifest", { auth: token({ tenant_id: "other" }) })).status, 403);
+});
+
+test("the login page has the id and password fields and a submit button, and no Mimo widget", async () => {
+  const html = await (await fetch(base + "/login")).text();
+  assert.match(html, /name="id"/);
+  assert.match(html, /type="password"/);
+  assert.match(html, /type="submit"/);
+  assert.doesNotMatch(html, /mimo\.v1\.js/);
+});
