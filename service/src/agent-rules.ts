@@ -2,7 +2,7 @@
 // Cards come straight from the app's attention list, so the panel keeps working.
 import type { AttentionItem, AttentionList, Emit, Manifest, Trigger } from "./contract";
 import { EMPTY_GUIDES, guideForAction, matchGuide, toClientGuide, type GuideSet } from "./guides";
-import { LIMITS, openProposals, registerProposals, type ProposalInput, type ProposalStore } from "./proposals";
+import { LIMITS, openProposals, registerProposals, visibleProposals, withoutSetAside, type ProposalInput, type ProposalStore } from "./proposals";
 
 export type RulesReason = "no_ai" | "budget" | "error";
 
@@ -51,8 +51,10 @@ export async function runRulesTurn(ctx: {
   typingMs?: number;
   /** Guides this user may be offered, with the manifest they were checked against. */
   guides?: () => Promise<{ set: GuideSet; manifest: Manifest }>;
+  now?: () => number;
 }): Promise<void> {
   const { trigger, emit, store } = ctx;
+  const now = ctx.now ?? Date.now;
   // Read once, when needed; guides that cannot be read only mean no guide this turn.
   let loaded: Promise<{ set: GuideSet; manifest?: Manifest }> | undefined;
   const guides = () =>
@@ -67,22 +69,23 @@ export async function runRulesTurn(ctx: {
   if (ctx.reason === "budget") emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
 
   // Items already turned into a card are not shown again: at login only open
-  // cards count (a new login may show a dismissed item again); during a session
-  // every card counts, so a dismissed item does not come back on the next event.
+  // cards count; during a session done cards count too, so a handled item does not
+  // come back on the next event. What the user set aside (後で / 断る) is left out of
+  // the list itself: a declined item comes back only once its facts change.
   // A card made by the AI has no kind, so an item also counts as shown when one of its
   // actions (with the same params) is already on a card: no second button for one job.
   const freshItems = async (scope: "open" | "all") => {
-    const cards = scope === "open" ? openProposals(store) : [...store.proposals.values()];
+    const cards = scope === "open" ? openProposals(store) : [...store.proposals.values()].filter((p) => p.status !== "dismissed");
     const kinds = new Set(cards.map((p) => p.kind));
     const jobs = new Set(cards.flatMap((p) => p.options.filter((o) => !BUILTIN.has(o.action)).map((o) => job(o.action, o.params))));
-    const { items } = await ctx.attention();
+    const { items } = withoutSetAside(store, await ctx.attention(), now());
     return items
       .filter((i) => !kinds.has(i.id) && !i.suggested_actions.some((a) => !BUILTIN.has(a.action) && jobs.has(job(a.action, a.params))))
       .slice(0, LIMITS.proposals);
   };
   const show = async (items: AttentionItem[]) => {
     const { set } = await guides();
-    const { cards } = registerProposals(store, items.map(toProposal), Date.now(), { guideFor: (a) => guideForAction(set, a)?.id });
+    const { cards } = registerProposals(store, items.map(toProposal), now(), { guideFor: (a) => guideForAction(set, a)?.id });
     if (cards.length) emit({ type: "proposals", proposals: cards });
   };
 
@@ -90,14 +93,14 @@ export async function runRulesTurn(ctx: {
     case "login": {
       const items = await freshItems("open");
       // Cards still open from before (a reload) count too; the widget restores them from /v1/state.
-      const total = items.length + openProposals(store).length;
+      const total = items.length + visibleProposals(store, now()).length;
       if (!total) return say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことはありません。`, typing);
       await say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことが${total}件あります。急ぎのものから順にお見せします。`, typing);
       if (items.length) await show(items);
       return;
     }
     case "action_result": {
-      const remaining = openProposals(store).length;
+      const remaining = visibleProposals(store, now()).length;
       const head = trigger.ok === false ? "確認しました。" : "反映しました。"; // the result text already says what went wrong
       if (remaining === 0) return say(emit, `${head}対応事項は以上です。お疲れさまでした。`, typing);
       return say(emit, `${head}残り${remaining}件です。`, typing);

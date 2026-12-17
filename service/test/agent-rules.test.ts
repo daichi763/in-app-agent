@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { runRulesTurn } from "../src/agent-rules";
 import type { AgentEvent, AttentionItem, AttentionList, Trigger } from "../src/contract";
-import type { ProposalStore } from "../src/proposals";
+import { declineProposal, snoozeProposal, SNOOZE_MS, type ProposalStore } from "../src/proposals";
 import type { GuideSet } from "../src/guides";
 import { GUIDES, M } from "./fixtures";
 
@@ -79,7 +79,7 @@ it("action_result reports the remaining count and the end", async () => {
 it("external_event shows only new items, else stays silent", async () => {
   const store = newStore();
   await run({ kind: "login", page: "dashboard" }, [tc], store);
-  store.proposals.get("p1")!.status = "dismissed";
+  store.proposals.get("p1")!.status = "done";
   const quiet = await run({ kind: "external_event", text: "佐藤さんが日報を提出" }, [tc], store);
   expect(quiet.events.map((e) => e.type)).toEqual(["mode", "silent"]);
   const loud = await run({ kind: "external_event", text: "伊藤さんから欠勤連絡" }, [gap, tc], store);
@@ -158,4 +158,45 @@ it("login cards get 「自分で操作する」 when a guide covers their action
 it("guides that cannot be read leave the turn as it was", async () => {
   const r = await run({ kind: "login", page: "dashboard" }, [rep], newStore(), "no_ai", async () => { throw new Error("db down"); });
   expect(r.cards[0].options).toHaveLength(2);
+});
+
+it("login neither shows nor counts a declined item", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [rep], store);
+  declineProposal(store, store.proposals.get("p1")!, rep.facts, Date.now());
+  const r = await run({ kind: "login", page: "dashboard" }, [rep], store);
+  expect(r.text).toBe("おはようございます、森さん。いま対応が必要なことはありません。");
+  expect(r.cards).toEqual([]);
+});
+
+it("login neither shows nor counts a snoozed card until it wakes", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [rep], store);
+  snoozeProposal(store.proposals.get("p1")!, Date.now(), SNOOZE_MS);
+  const r = await run({ kind: "login", page: "dashboard" }, [rep], store);
+  expect(r.text).toBe("おはようございます、森さん。いま対応が必要なことはありません。");
+  expect(r.cards).toEqual([]);
+  store.proposals.get("p1")!.snoozedUntil = 0;
+  const woke = await run({ kind: "login", page: "dashboard" }, [rep], store);
+  expect(woke.text).toBe("おはようございます、森さん。いま対応が必要なことが1件あります。急ぎのものから順にお見せします。");
+  expect(woke.cards).toEqual([]); // the card itself comes back through /v1/state
+});
+
+it("external_event shows a declined item again once its facts change", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [rep], store);
+  declineProposal(store, store.proposals.get("p1")!, rep.facts, Date.now());
+  const same = await run({ kind: "external_event", text: "日報の締め切り" }, [rep], store);
+  expect(same.cards).toEqual([]);
+  const changed = await run({ kind: "external_event", text: "日報の締め切り" }, [{ ...rep, facts: "鈴木さん・佐藤さん" }], store);
+  expect(changed.cards.map((c: any) => c.title)).toEqual(["日報未提出 1名"]);
+});
+
+it("action_result does not count snoozed cards", async () => {
+  const store = newStore();
+  await run({ kind: "login", page: "dashboard" }, [gap, tc, rep], store);
+  snoozeProposal(store.proposals.get("p3")!, Date.now(), SNOOZE_MS);
+  store.proposals.get("p1")!.status = "done";
+  const r = await run({ kind: "action_result", proposalTitle: "x", optionLabel: "y", result: "z" }, [], store);
+  expect(r.text).toBe("反映しました。残り1件です。");
 });
