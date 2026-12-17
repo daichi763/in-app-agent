@@ -1,7 +1,7 @@
 // Screen guides: places on an app's screens (targets) and step-by-step guides that point at them.
 // Only guides that fit the user's own manifest are offered (GuideSet): approved, verified on the
 // manifest's current version, on pages the user can see, with every target present on its page.
-import type { Env, Manifest } from "./contract";
+import type { Env, Manifest, Passport } from "./contract";
 
 export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
 export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox";
@@ -173,4 +173,43 @@ export async function recordManifestVersion(env: Env, appId: string, version: st
   await env.DB.prepare("UPDATE apps SET manifest_version = ?, manifest_seen_at = ? WHERE app_id = ? AND (manifest_version IS NOT ?)")
     .bind(version, now, appId, version)
     .run();
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+/** A guide is set aside for review when this many misses come in a day, from this many companies. */
+const BREAK_MISSES = 3;
+const BREAK_TENANTS = 2;
+
+/**
+ * Records that the widget could not find a guide's place (only the guide, the step and who).
+ * An approved guide missed often enough, by more than one company, since it was last put in use, becomes "broken".
+ */
+export async function recordMiss(env: Env, p: Passport, guideId: string, step: number, now: number): Promise<"ok" | "unknown" | "bad_step"> {
+  const row = await env.DB.prepare("SELECT steps FROM guides WHERE app_id = ? AND id = ?").bind(p.app_id, guideId).first<{ steps: string }>();
+  if (!row) return "unknown";
+  let steps: unknown;
+  try {
+    steps = JSON.parse(row.steps);
+  } catch {
+    return "unknown";
+  }
+  if (!Array.isArray(steps) || step >= steps.length) return "bad_step";
+  await env.DB.prepare("INSERT INTO guide_misses (app_id, guide_id, step, tenant_id, user_id, at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(p.app_id, guideId, step, p.tenant_id, p.user_id, now)
+    .run();
+  // One statement, so two reports at once cannot both read "approved" and lose the change.
+  await env.DB.prepare(
+    `UPDATE guides SET status = 'broken', status_at = ?1
+     WHERE app_id = ?2 AND id = ?3 AND status = 'approved'
+       AND (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = ?2 AND m.guide_id = ?3 AND m.at > guides.status_at AND m.at > ?4) >= ?5
+       AND (SELECT COUNT(DISTINCT tenant_id) FROM guide_misses m WHERE m.app_id = ?2 AND m.guide_id = ?3 AND m.at > guides.status_at AND m.at > ?4) >= ?6`,
+  )
+    .bind(now, p.app_id, guideId, now - DAY_MS, BREAK_MISSES, BREAK_TENANTS)
+    .run();
+  return "ok";
+}
+
+/** Misses hold tenant and user ids: kept for 30 days. */
+export async function purgeMisses(env: Env, now: number): Promise<void> {
+  await env.DB.prepare("DELETE FROM guide_misses WHERE at < ?").bind(now - 30 * DAY_MS).run();
 }

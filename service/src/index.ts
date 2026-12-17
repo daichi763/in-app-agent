@@ -2,6 +2,7 @@ import { handleAdmin } from "./admin";
 import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./auth";
 import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from "./apps";
 import { parseBudgetBody, setBudget } from "./budget";
+import { purgeMisses, recordMiss } from "./guides";
 import { redact } from "./redact";
 import type { Env, Passport, Trigger, View } from "./contract";
 import { CALLER_HEADER, RETENTION_MS, hubName, roomName, type Caller } from "./session";
@@ -142,6 +143,18 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if (req.method === "GET" && url.pathname === "/v1/state") return toRoom(req, env, "/v1/state");
   if (req.method === "GET" && url.pathname === "/v1/stream") return toHub(req, env);
+  if (req.method === "POST" && url.pathname === "/v1/guide-miss") {
+    const caller = await authenticate(req, env);
+    if (caller instanceof Response) return caller;
+    // Only the guide and the step: nothing from the screen.
+    const body = await readJson(req);
+    const step = body?.step;
+    if (!str(body?.guide_id, 100) || !body.guide_id || !Number.isInteger(step) || step < 0 || step > 49) return json({ error: "bad_request" }, 400);
+    const r = await recordMiss(env, caller.passport, body.guide_id, step, Date.now());
+    if (r === "unknown") return json({ error: "not_found" }, 404);
+    if (r === "bad_step") return json({ error: "bad_request" }, 400);
+    return json({ ok: true }, 202);
+  }
   if (req.method === "POST" && url.pathname === "/v1/events") {
     const signed = await verifyAppRequest(req, env);
     if (!signed) return json({ error: "signature_invalid" }, 401);
@@ -196,8 +209,9 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     return withCors(req, env, () => route(req, env));
   },
-  /** Daily: proposal logs older than 30 days go. (Rooms clear themselves by alarm.) */
+  /** Daily: proposal logs and guide misses older than 30 days go. (Rooms clear themselves by alarm.) */
   async scheduled(_c: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     await env.DB.prepare("DELETE FROM proposal_log WHERE at < ?").bind(Date.now() - RETENTION_MS).run();
+    await purgeMisses(env, Date.now());
   },
 } satisfies ExportedHandler<Env>;

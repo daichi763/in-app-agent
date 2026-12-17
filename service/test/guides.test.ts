@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Manifest } from "../src/contract";
-import { findPlaces, guideForAction, loadGuideSet, matchGuide, toClientGuide, type Guide, type Target } from "../src/guides";
+import { findPlaces, guideForAction, loadGuideSet, matchGuide, recordMiss, toClientGuide, type Guide, type Target } from "../src/guides";
 import { GUIDES, M } from "./fixtures";
 
 const allPages = M.pages;
@@ -123,4 +123,49 @@ it("matches a question to a guide by its title or phrases", () => {
   expect(matchGuide("スタッフを見つけたい", set)?.id).toBe("search_employee");
   expect(matchGuide("今日の天気は？", set)).toBeUndefined();
   expect(matchGuide("承認", set)).toBeUndefined(); // too little to go on
+});
+
+describe("misses", () => {
+  const H = 60 * 60_000;
+  const NOW = Date.UTC(2026, 11, 17, 3);
+  const pp = (tenant: string) => ({ app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: "manager", exp: 2e9 });
+  const status = async () => (await env.DB.prepare("SELECT status, status_at FROM guides WHERE app_id = 'shiftnote' AND id = 'ok'").first<any>())!;
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM guide_misses").run();
+  });
+
+  it("one tenant alone never breaks a guide", async () => {
+    for (let i = 0; i < 5; i++) expect(await recordMiss(env, pp("t1"), "ok", 0, NOW + i)).toBe("ok");
+    expect((await status()).status).toBe("approved");
+  });
+
+  it("3 misses in a day from 2 tenants break it; misses before a re-approval do not count", async () => {
+    await recordMiss(env, pp("t1"), "ok", 0, NOW);
+    await recordMiss(env, pp("t1"), "ok", 0, NOW + 1);
+    expect((await status()).status).toBe("approved");
+    await recordMiss(env, pp("t2"), "ok", 0, NOW + 2);
+    expect(await status()).toEqual({ status: "broken", status_at: NOW + 2 });
+    // the admin puts it back in use
+    await env.DB.prepare("UPDATE guides SET status = 'approved', status_at = ? WHERE app_id = 'shiftnote' AND id = 'ok'").bind(NOW + 3).run();
+    await recordMiss(env, pp("t3"), "ok", 0, NOW + 4);
+    expect((await status()).status).toBe("approved");
+  });
+
+  it("misses older than a day do not count", async () => {
+    await recordMiss(env, pp("t1"), "ok", 0, NOW - 25 * H);
+    await recordMiss(env, pp("t2"), "ok", 0, NOW - 25 * H);
+    await recordMiss(env, pp("t1"), "ok", 0, NOW);
+    expect((await status()).status).toBe("approved");
+  });
+
+  it("says when the guide is unknown or the step is out of range", async () => {
+    expect(await recordMiss(env, pp("t1"), "nope", 0, NOW)).toBe("unknown");
+    expect(await recordMiss(env, pp("t1"), "ok", 1, NOW)).toBe("bad_step"); // "ok" has one step
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM guide_misses").first<any>()).n).toBe(0);
+  });
+
+  it("only an approved guide can be broken", async () => {
+    for (const [i, t] of ["t1", "t2", "t3"].entries()) await recordMiss(env, pp(t), "a_draft", 0, NOW + i);
+    expect((await env.DB.prepare("SELECT status FROM guides WHERE id = 'a_draft'").first<any>()).status).toBe("draft");
+  });
 });
