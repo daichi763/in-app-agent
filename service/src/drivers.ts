@@ -6,6 +6,7 @@ import { modelInfo, type Provider } from "./models";
 import type { Tool } from "./prompt";
 
 export type ToolUse = { id: string; name: string; input: unknown; /** the arguments were not valid JSON */ badInput?: boolean };
+export type ImagePart = { mime: "image/jpeg"; data: string /* base64 */ };
 export type ToolResult = { id: string; content: string; isError: boolean };
 export type Step = {
   model: string;
@@ -19,6 +20,8 @@ export type Step = {
 export interface Driver {
   provider: Provider;
   userItem(text: string): unknown;
+  /** A user message with screenshots, then the text. */
+  userImages(text: string, images: ImagePart[]): unknown;
   call(model: string, system: string, tools: Tool[], history: unknown[], onText: (delta: string) => void): Promise<Step>;
   toolResults(results: ToolResult[]): unknown[];
   /** API errors end the turn; anything else (a dropped stream) may be retried. */
@@ -46,6 +49,10 @@ export function anthropicDriver(client: ModelClient): Driver {
   return {
     provider: "anthropic",
     userItem: (text) => ({ role: "user", content: text }),
+    userImages: (text, images) => ({
+      role: "user",
+      content: [...images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } })), { type: "text", text }],
+    }),
     async call(model, system, tools, history, onText) {
       const m = await client.create(requestParams(model, system, tools, history), onText);
       const toolUses = m.content.filter((b) => b.type === "tool_use").map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
@@ -135,6 +142,10 @@ export function openaiDriver(client: OpenAIClient): Driver {
   return {
     provider: "openai",
     userItem: (text) => ({ role: "user", content: text }),
+    userImages: (text, images) => ({
+      role: "user",
+      content: [...images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.data}` })), { type: "input_text", text }],
+    }),
     async call(model, system, tools, history, onText) {
       const r = await client.create(openaiParams(model, system, tools, history), onText);
       const toolUses: ToolUse[] = r.output

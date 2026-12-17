@@ -111,3 +111,15 @@ it("wraps the Anthropic client in the same shape", async () => {
   const refused = anthropicDriver({ create: async () => ({ ...msg, stop_reason: "refusal", content: [] }) as any });
   expect((await refused.call("m", "S", [], [], () => {})).stop).toBe("refusal");
 });
+
+it("puts screenshots before the text, in each provider's shape", () => {
+  const img = [{ mime: "image/jpeg" as const, data: "QUJD" }];
+  expect(anthropicDriver({} as any).userImages("見て", img)).toEqual({
+    role: "user",
+    content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "QUJD" } }, { type: "text", text: "見て" }],
+  });
+  expect(openaiDriver({} as any).userImages("見て", img)).toEqual({
+    role: "user",
+    content: [{ type: "input_image", image_url: "data:image/jpeg;base64,QUJD" }, { type: "input_text", text: "見て" }],
+  });
+});
