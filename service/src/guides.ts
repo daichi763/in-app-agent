@@ -37,11 +37,11 @@ export type ClientGuide = {
 
 export const EMPTY_GUIDES: GuideSet = { guides: [], targets: new Map() };
 
-type GuideRow = {
+export type GuideRow = {
   id: string; title: string; phrases: string; steps: string; pages: string; related_action: string | null; status: GuideStatus;
   learned_version: string | null; learned_at: number | null; verified_version: string | null; status_at: number; updated_at: number;
 };
-type TargetRow = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: string };
+export type TargetRow = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: string };
 
 export function rowToGuide(r: GuideRow): Guide {
   const g: Guide = {
