@@ -1,0 +1,128 @@
+// Screen guides: places on an app's screens (targets) and step-by-step guides that point at them.
+// Only guides that fit the user's own manifest are offered (GuideSet): approved, verified on the
+// manifest's current version, on pages the user can see, with every target present on its page.
+import type { Env, Manifest } from "./contract";
+
+export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
+export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox";
+export type Locator = { mark?: string; role?: Role; name?: string; near?: string; css?: string };
+export type Target = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: Locator };
+export type GuideStep = { page: string; target: string; say: string; advance: "click" | "next" };
+export type Guide = {
+  id: string;
+  title: string;
+  phrases: string[];
+  steps: GuideStep[];
+  pages: string[];
+  related_action?: string;
+  status: GuideStatus;
+  learned_version?: string;
+  learned_at?: number;
+  verified_version?: string;
+  status_at: number;
+  updated_at: number;
+};
+export type GuideSet = { guides: Guide[]; targets: Map<string, Target> };
+export type ClientGuide = {
+  id: string;
+  title: string;
+  point?: true;
+  steps: {
+    page: { id: string; name: string; path?: string };
+    target: { id: string; label: string; kind: "one" | "scope"; locator: Locator };
+    say: string;
+    advance: "click" | "next";
+  }[];
+};
+
+export const EMPTY_GUIDES: GuideSet = { guides: [], targets: new Map() };
+
+type GuideRow = {
+  id: string; title: string; phrases: string; steps: string; pages: string; related_action: string | null; status: GuideStatus;
+  learned_version: string | null; learned_at: number | null; verified_version: string | null; status_at: number; updated_at: number;
+};
+type TargetRow = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: string };
+
+export function rowToGuide(r: GuideRow): Guide {
+  const g: Guide = {
+    id: r.id,
+    title: r.title,
+    phrases: JSON.parse(r.phrases),
+    steps: JSON.parse(r.steps),
+    pages: JSON.parse(r.pages),
+    status: r.status,
+    status_at: r.status_at,
+    updated_at: r.updated_at,
+  };
+  if (!Array.isArray(g.phrases) || !Array.isArray(g.steps) || !Array.isArray(g.pages)) throw new Error("not a list");
+  if (r.related_action !== null) g.related_action = r.related_action;
+  if (r.learned_version !== null) g.learned_version = r.learned_version;
+  if (r.learned_at !== null) g.learned_at = r.learned_at;
+  if (r.verified_version !== null) g.verified_version = r.verified_version;
+  return g;
+}
+
+export function rowToTarget(r: TargetRow): Target {
+  const locator = JSON.parse(r.locator);
+  if (typeof locator !== "object" || locator === null || Array.isArray(locator)) throw new Error("not an object");
+  return { id: r.id, page: r.page, label: r.label, description: r.description, kind: r.kind, locator };
+}
+
+/** Rows with JSON that does not parse are left out (and logged), never fail the turn. */
+function parseRows<R extends { id: string }, T>(rows: R[], parse: (r: R) => T, what: string): T[] {
+  const out: T[] = [];
+  for (const r of rows) {
+    try {
+      out.push(parse(r));
+    } catch (e) {
+      console.error(`[mimo] ${what} ${r.id}: unreadable row (${(e as Error).message})`);
+    }
+  }
+  return out;
+}
+
+/** The guides this user may be offered, ordered by id. */
+export async function loadGuideSet(env: Env, appId: string, m: Manifest): Promise<GuideSet> {
+  const [g, t] = await env.DB.batch([
+    env.DB.prepare("SELECT * FROM guides WHERE app_id = ? AND status = 'approved' AND verified_version = ? ORDER BY id").bind(appId, m.version),
+    env.DB.prepare("SELECT id, page, label, description, kind, locator FROM guide_targets WHERE app_id = ?").bind(appId),
+  ]);
+  const all = new Map(parseRows(t.results as TargetRow[], rowToTarget, "target").map((x) => [x.id, x]));
+  const pages = new Set(m.pages.map((p) => p.id));
+  const guides = parseRows(g.results as GuideRow[], rowToGuide, "guide").filter(
+    (x) =>
+      x.status === "approved" &&
+      x.verified_version === m.version &&
+      x.steps.length > 0 &&
+      x.pages.every((p) => pages.has(p)) &&
+      x.steps.every((s) => pages.has(s.page) && all.get(s.target)?.page === s.page),
+  );
+  const targets = new Map<string, Target>();
+  for (const x of guides) for (const s of x.steps) targets.set(s.target, all.get(s.target)!);
+  return { guides, targets };
+}
+
+/** The widget's shape: page names and paths from the user's manifest, no status or learning fields. */
+export function toClientGuide(g: Guide, set: GuideSet, m: Manifest): ClientGuide {
+  return {
+    id: g.id,
+    title: g.title,
+    steps: g.steps.map((s) => {
+      const p = m.pages.find((x) => x.id === s.page)!;
+      const t = set.targets.get(s.target)!;
+      const page = p.path === undefined ? { id: p.id, name: p.name } : { id: p.id, name: p.name, path: p.path };
+      return { page, target: { id: t.id, label: t.label, kind: t.kind, locator: t.locator }, say: s.say, advance: s.advance };
+    }),
+  };
+}
+
+export function guideForAction(set: GuideSet, action: string): Guide | undefined {
+  return set.guides.find((g) => g.related_action === action);
+}
+
+/** Remembers the version the app last answered with. Only writes when it changed. */
+export async function recordManifestVersion(env: Env, appId: string, version: string, now: number): Promise<void> {
+  await env.DB.prepare("UPDATE apps SET manifest_version = ?, manifest_seen_at = ? WHERE app_id = ? AND (manifest_version IS NOT ?)")
+    .bind(version, now, appId, version)
+    .run();
+}

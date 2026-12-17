@@ -1,0 +1,101 @@
+import { env } from "cloudflare:test";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Manifest } from "../src/contract";
+import { guideForAction, loadGuideSet, toClientGuide, type Guide, type Target } from "../src/guides";
+import { M } from "./fixtures";
+
+const allPages = M.pages;
+const m = (version: string, pages: Manifest["pages"]): Manifest => ({ ...M, version, pages });
+
+type Row = Partial<Guide> & { id: string };
+async function put(g: Row, raw: { steps?: string } = {}) {
+  const steps = g.steps ?? [{ page: "attendance", target: "attendance.approve", say: "承認したい行の［承認］を押します", advance: "click" }];
+  await env.DB.prepare(
+    `INSERT OR REPLACE INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, status_at, updated_at)
+     VALUES ('shiftnote', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, 1)`,
+  )
+    .bind(
+      g.id,
+      g.title ?? `題名 ${g.id}`,
+      JSON.stringify(g.phrases ?? []),
+      raw.steps ?? JSON.stringify(steps),
+      JSON.stringify(g.pages ?? [...new Set(steps.map((s) => s.page))]),
+      g.related_action ?? null,
+      g.status ?? "approved",
+      g.verified_version ?? "v1",
+    )
+    .run();
+}
+async function putTarget(t: Target) {
+  await env.DB.prepare("INSERT OR REPLACE INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', ?, ?, ?, ?, ?, ?)")
+    .bind(t.id, t.page, t.label, t.description, t.kind, JSON.stringify(t.locator))
+    .run();
+}
+
+const APPROVE: Target = {
+  id: "attendance.approve", page: "attendance", label: "承認ボタン", description: "申請の行の承認ボタン", kind: "scope",
+  locator: { role: "button", name: "承認", near: "打刻修正" },
+};
+
+beforeEach(async () => {
+  await env.DB.prepare("DELETE FROM guides").run();
+  await env.DB.prepare("DELETE FROM guide_targets").run();
+  await putTarget(APPROVE);
+  await putTarget({ id: "shifts.contact", page: "shifts", label: "候補者に連絡ボタン", description: "", kind: "scope", locator: { role: "button", name: "候補者に連絡" } });
+  await put({ id: "ok", related_action: "approve_time_corrections" });
+  await put({ id: "a_draft", status: "draft" });
+  await put({ id: "b_broken", status: "broken" });
+  await put({ id: "c_disabled", status: "disabled" });
+  await put({ id: "d_old", verified_version: "v0" });
+  await put({ id: "e_missing", steps: [{ page: "attendance", target: "attendance.nothing", say: "x", advance: "click" }] });
+});
+
+it("offers only approved guides verified on this manifest version, with every target present", async () => {
+  const set = await loadGuideSet(env, "shiftnote", m("v1", allPages));
+  expect(set.guides.map((g) => g.id)).toEqual(["ok"]);
+  expect(set.targets.get("attendance.approve")).toEqual(APPROVE);
+});
+
+it("drops guides whose pages the user cannot see", async () => {
+  const set = await loadGuideSet(env, "shiftnote", m("v1", allPages.filter((p) => p.id !== "attendance")));
+  expect(set.guides.map((g) => g.id)).not.toContain("ok"); // "ok" uses attendance
+});
+
+it("drops a guide whose step names a target on another page", async () => {
+  await put({ id: "f_other_page", steps: [{ page: "attendance", target: "shifts.contact", say: "x", advance: "click" }] });
+  const set = await loadGuideSet(env, "shiftnote", m("v1", allPages));
+  expect(set.guides.map((g) => g.id)).toEqual(["ok"]);
+});
+
+it("builds the widget's shape with page names and paths from the manifest", async () => {
+  const pages = allPages.map((p) => ({ ...p, path: `#${p.id}` }));
+  const manifest = m("v1", pages);
+  const set = await loadGuideSet(env, "shiftnote", manifest);
+  const g = set.guides[0];
+  const c = toClientGuide(g, set, manifest);
+  expect(c.id).toBe("ok");
+  expect(c.title).toBe("題名 ok");
+  expect(c.steps[0]).toEqual({
+    page: { id: "attendance", name: "勤怠", path: "#attendance" },
+    target: { id: "attendance.approve", label: "承認ボタン", kind: "scope", locator: { role: "button", name: "承認", near: "打刻修正" } },
+    say: "承認したい行の［承認］を押します",
+    advance: "click",
+  });
+  expect(c).not.toHaveProperty("status");
+  expect(c).not.toHaveProperty("point");
+});
+
+it("finds the guide for an action", async () => {
+  const set = await loadGuideSet(env, "shiftnote", m("v1", allPages));
+  expect(guideForAction(set, "approve_time_corrections")?.id).toBe("ok");
+  expect(guideForAction(set, "dismiss")).toBeUndefined();
+});
+
+it("ignores broken JSON in a row instead of failing the turn", async () => {
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  await put({ id: "g_bad_json" }, { steps: "{" });
+  const set = await loadGuideSet(env, "shiftnote", m("v1", allPages));
+  expect(set.guides.map((g) => g.id)).toEqual(["ok"]);
+  expect(err).toHaveBeenCalled();
+  err.mockRestore();
+});

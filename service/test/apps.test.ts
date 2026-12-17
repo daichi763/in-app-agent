@@ -9,7 +9,7 @@ const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, 
 afterEach(() => vi.useRealTimers());
 
 it("reads the app registry", async () => {
-  await env.DB.prepare("INSERT INTO apps VALUES (?, ?, ?, ?)").bind(APP.app_id, APP.base_url, APP.origin, APP.secret_name).run();
+  await env.DB.prepare("INSERT INTO apps (app_id, base_url, origin, secret_name) VALUES (?, ?, ?, ?)").bind(APP.app_id, APP.base_url, APP.origin, APP.secret_name).run();
   expect(await getApp(env, "shiftnote")).toEqual(APP);
   expect(await getApp(env, "nope")).toBeNull();
 });
@@ -89,8 +89,17 @@ it("caches the manifest for five minutes per app, tenant and role", async () => 
   expect(calls).toBe(4);
 });
 
+it("remembers the app's manifest version when it is read", async () => {
+  await env.DB.prepare("INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name) VALUES (?, ?, ?, ?)").bind(APP.app_id, APP.base_url, APP.origin, APP.secret_name).run();
+  const c = new AppClient(APP, "tok", (async () => ok({ ...M, version: "v7" })) as typeof fetch);
+  await cachedManifest(env, c, { app_id: "shiftnote", tenant_id: "t-version", role: "manager" }, { fresh: true });
+  const row = await env.DB.prepare("SELECT manifest_version, manifest_seen_at FROM apps WHERE app_id = 'shiftnote'").first<{ manifest_version: string; manifest_seen_at: number }>();
+  expect(row?.manifest_version).toBe("v7");
+  expect(row?.manifest_seen_at).toBeGreaterThan(0);
+});
+
 it("answers CORS preflight only for registered origins", async () => {
-  await env.DB.prepare("INSERT OR REPLACE INTO apps VALUES (?, ?, ?, ?)").bind(APP.app_id, APP.base_url, APP.origin, APP.secret_name).run();
+  await env.DB.prepare("INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name) VALUES (?, ?, ?, ?)").bind(APP.app_id, APP.base_url, APP.origin, APP.secret_name).run();
   const pre = (origin: string) =>
     SELF.fetch("https://mimo.test/v1/turn", { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type" } });
   const good = await pre("http://localhost:5173");

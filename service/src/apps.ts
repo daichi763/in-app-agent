@@ -1,5 +1,6 @@
 // The app registry and the client for an app's /mimo/* endpoints.
 import type { ActionResult, AttentionList, Env, HelpArticle, Manifest, ReadResult } from "./contract";
+import { recordManifestVersion } from "./guides";
 
 export type AppRecord = { app_id: string; base_url: string; origin: string; secret_name: string };
 
@@ -110,12 +111,14 @@ export type ManifestViewer = { app_id: string; tenant_id: string; role: string }
 const cacheKey = (v: ManifestViewer) => JSON.stringify([v.app_id, v.tenant_id, v.role]);
 
 /** Manifest per app, tenant and role, kept in isolate memory for five minutes. `fresh` reads it again now. */
-export async function cachedManifest(_env: Env, client: AppClient, who: ManifestViewer, opts: { fresh?: boolean } = {}): Promise<Manifest> {
+export async function cachedManifest(env: Env, client: AppClient, who: ManifestViewer, opts: { fresh?: boolean } = {}): Promise<Manifest> {
   const key = cacheKey(who);
   const hit = manifestCache.get(key);
   if (!opts.fresh && hit && Date.now() - hit.at < MANIFEST_TTL_MS) return hit.manifest;
   const manifest = await client.manifest();
   manifestCache.set(key, { at: Date.now(), manifest });
+  // The admin screen compares guides against this; losing it must not lose the manifest.
+  await recordManifestVersion(env, who.app_id, manifest.version, Date.now()).catch((e) => console.error("[mimo] manifest version not saved:", (e as Error).message));
   return manifest;
 }
 

@@ -12,7 +12,7 @@ beforeAll(async () => {
     if (url === "http://app.test/mimo/manifest") return Response.json(M);
     return real(input, init);
   });
-  await env.DB.prepare("INSERT OR REPLACE INTO apps VALUES ('shiftnote', 'http://app.test', 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").run();
+  await env.DB.prepare("INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name) VALUES ('shiftnote', 'http://app.test', 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").run();
 });
 
 const passport = (tenant: string, user: string, role = "manager", ttl = 600) =>

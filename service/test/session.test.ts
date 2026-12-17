@@ -28,7 +28,7 @@ beforeEach(async () => {
   manifest = { ...M, version: `v${n}` };
   actionCalls = [];
   actionReply = () => Response.json({ ok: true, message: "鈴木さんにリマインドを送りました。" });
-  await env.DB.prepare("INSERT OR REPLACE INTO apps VALUES ('shiftnote', ?, 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").bind(BASE).run();
+  await env.DB.prepare("INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name) VALUES ('shiftnote', ?, 'http://localhost:5173', 'APP_SECRET_SHIFTNOTE')").bind(BASE).run();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input as RequestInfo, init);
     const path = new URL(req.url).pathname;
