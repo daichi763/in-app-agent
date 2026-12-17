@@ -19,8 +19,11 @@ export type ProposalInput = {
   options: Omit<ProposalOption, "id">[];
   kind?: string;
 };
-/** An item the user declined (「断る」): facts is a key of the app's text for it then, when it could be read. */
-export type Declined = { kind: string; facts?: string; at: number };
+/**
+ * An item the user declined (「断る」): facts is a key of the app's text for it then, when it could be read.
+ * changed: the app's text differs now, so the item may be shown again (a new card for it ends the decline).
+ */
+export type Declined = { kind: string; facts?: string; at: number; changed?: boolean };
 /**
  * logins: how many times the user logged in to this room (done cards block their item until the next one).
  * declined: items kept away until their facts change.
@@ -69,6 +72,10 @@ export function validateProposals(input: unknown, m: Manifest): { ok: true; prop
       errors.push(`${at}.options: 選択肢は1〜${LIMITS.options}個にしてください。`);
       return;
     }
+    if (opts.every((o) => isObj(o) && o.action === "dismiss")) {
+      errors.push(`${at}.options: 見送りの選択肢は付けず、操作か open_page を1つ以上入れてください（カードには「後で」「断る」が付きます）。`);
+      return;
+    }
     const options: Omit<ProposalOption, "id">[] = [];
     opts.forEach((o, j) => {
       const oat = `${at}.options[${j}]`;
@@ -89,7 +96,7 @@ export function validateProposals(input: unknown, m: Manifest): { ok: true; prop
         }
         options.push({ label: o.label as string, action, params: params as Record<string, unknown> });
       } else {
-        errors.push(`${oat}.action: 「${String(action)}」は使えません。使えるのは ${[...m.actions.map((a) => a.name), ...BUILTIN_ACTIONS].join(", ")} です。`);
+        errors.push(`${oat}.action: 「${String(action)}」は使えません。使えるのは ${[...m.actions.map((a) => a.name), "open_page"].join(", ")} です。`);
       }
     });
     out.push({
@@ -129,7 +136,7 @@ export function registerProposals(
     [...store.proposals.values()].find((c) =>
       c.status === "open" && c.snoozedUntil !== undefined && c.snoozedUntil > now && (p.kind !== undefined ? c.kind === p.kind : c.title === p.title),
     );
-  const declined = (p: ProposalInput) => !opts.allowClosed && p.kind !== undefined && (store.declined ?? []).some((d) => d.kind === p.kind);
+  const declined = (p: ProposalInput) => !opts.allowClosed && p.kind !== undefined && (store.declined ?? []).some((d) => d.kind === p.kind && !d.changed);
   for (const p of list) {
     const twin = opts.allowClosed ? snoozedTwin(p) : undefined;
     if (twin) {
@@ -161,6 +168,7 @@ export function registerProposals(
     };
     store.proposals.set(id, stored);
     cards.push(toClient(stored));
+    if (p.kind !== undefined && store.declined?.some((d) => d.kind === p.kind)) store.declined = store.declined.filter((d) => d.kind !== p.kind);
   }
   return { cards, skipped };
 }
@@ -238,11 +246,13 @@ export function withoutSetAside(store: ProposalStore, list: AttentionList, now: 
   const items = list.items.filter((item) => {
     if (item.suggested_actions.some((a) => jobs.has(jobKey(a.action, a.params)))) return false;
     const rec = store.declined?.find((d) => d.kind === item.id);
-    if (rec && rec.facts !== undefined && rec.facts !== factsKey(item.facts)) {
-      store.declined = store.declined!.filter((d) => d !== rec);
-      return true;
+    if (rec && rec.facts !== undefined) {
+      // Shown again while the text differs; hidden again if it goes back to what was declined.
+      if (rec.facts !== factsKey(item.facts)) rec.changed = true;
+      else delete rec.changed;
     }
-    return !rec && !snoozed.has(item.id);
+    if (rec && !rec.changed) return false;
+    return !snoozed.has(item.id);
   });
   return { items, total: Math.max(0, list.total - (list.items.length - items.length)) };
 }

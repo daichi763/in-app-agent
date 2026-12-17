@@ -231,25 +231,29 @@ export class MimoSession extends DurableObject<Env> {
     if (p.status !== "open" || snoozed || this.inFlight.has(p.id)) return json({ ok: false, message: "この提案はすでに処理済みです。" }, 409);
     this.inFlight.add(p.id);
     try {
-      let message: string;
+      // Log first: if the log cannot be written, nothing has changed and the button can be pressed again.
       if (body.how === "later") {
+        const message = `「${p.title}」は3時間後にもう一度お知らせします。`;
+        await this.log(caller.passport, p, "後で", "later", { ok: true, message });
         const ms = Number(this.env.SNOOZE_MS);
         snoozeProposal(p, now, ms > 0 ? ms : SNOOZE_MS);
-        message = `「${p.title}」は3時間後にもう一度お知らせします。`;
-        await this.log(caller.passport, p, "後で", "later", { ok: true, message });
-      } else {
-        const found = await this.itemOf(caller, p);
-        declineProposal(this.room.store, p, found.facts, Date.now(), found.kind);
-        message = p.kind === undefined ? `「${p.title}」はもう出しません。` : `「${p.title}」はもう出しません。内容が変わったらお知らせします。`;
-        await this.log(caller.passport, p, "断る", "dismiss", { ok: true, message });
+        return await this.deferred(p, message);
       }
-      await this.save();
-      const t = Date.now();
-      const wakeAt = nextWake(this.room.store, t);
-      return json({ ok: true, message, proposalTitle: p.title, remaining: visibleProposals(this.room.store, t).length, ...wakeFields(wakeAt, t) });
+      const found = await this.itemOf(caller, p);
+      const message = p.kind === undefined ? `「${p.title}」はもう出しません。` : `「${p.title}」はもう出しません。内容が変わったらお知らせします。`;
+      await this.log(caller.passport, p, "断る", "dismiss", { ok: true, message });
+      declineProposal(this.room.store, p, found.facts, Date.now(), found.kind);
+      return await this.deferred(p, message);
     } finally {
       this.inFlight.delete(p.id);
     }
+  }
+
+  private async deferred(p: Proposal, message: string): Promise<Response> {
+    await this.save();
+    const t = Date.now();
+    const wakeAt = nextWake(this.room.store, t);
+    return json({ ok: true, message, proposalTitle: p.title, remaining: visibleProposals(this.room.store, t).length, ...wakeFields(wakeAt, t) });
   }
 
   /**
@@ -282,7 +286,10 @@ export class MimoSession extends DurableObject<Env> {
     const b = await budgetStatus(this.env, app_id, tenant_id, Date.now(), { claimAlert: false });
     const now = Date.now();
     const wakeAt = nextWake(this.room.store, now);
-    return json({ openProposals: visibleProposals(this.room.store, now).map(toClient), ...wakeFields(wakeAt, now), budget: { used: b.used, cap: b.cap } });
+    const visible = visibleProposals(this.room.store, now);
+    // Cards back from 「後で」: the widget announces only these as 「後回しにしていた…」.
+    const woke = visible.filter((p) => p.snoozedUntil !== undefined).map((p) => p.id);
+    return json({ openProposals: visible.map(toClient), woke, ...wakeFields(wakeAt, now), budget: { used: b.used, cap: b.cap } });
   }
 
   /** 30 days after the last activity the room forgets everything. */

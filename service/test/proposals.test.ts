@@ -38,6 +38,14 @@ it("enforces counts and lengths", () => {
   expect(validateProposals("nope", M).ok).toBe(false);
 });
 
+it("a card that only says 見送る is refused (every card has 「後で」「断る」), and dismiss is not offered", () => {
+  const r = validateProposals(one({ action: "dismiss" }), M);
+  expect(r.ok).toBe(false);
+  expect(!r.ok && r.errors.join()).toContain("見送りの選択肢は付けず");
+  const bad = validateProposals(one({ action: "nope" }), M);
+  expect(!bad.ok && bad.errors.join()).toContain("使えるのは approve_time_corrections, send_report_reminders, open_page です");
+});
+
 it("explains what is wrong so the model can fix it", () => {
   const r = validateProposals(one({ action: "send_report_reminders", params: { employee_ids: "e1" } }), M);
   expect(r.ok).toBe(false);
@@ -183,8 +191,15 @@ describe("later and decline", () => {
     expect(withoutSetAside(s, list("鈴木さん"), 3000)).toEqual({ items: [], total: 0 });
     expect(registerProposals(s, [input()], 3000).cards).toEqual([]);
     expect(withoutSetAside(s, list("鈴木さん・佐藤さん"), 4000).items.map((i) => i.id)).toEqual(["rep:e1"]);
-    expect(s.declined).toEqual([]);
     expect(card(s)).toBeDefined(); // the same login: a dismissed card no longer blocks its item
+    expect(s.declined).toEqual([]); // a new card for the item ends the decline
+  });
+  it("facts that change and change back (A→B→A) keep the decline, as long as no card was made at B", () => {
+    const s: ProposalStore = { seq: 0, proposals: new Map() };
+    declineProposal(s, s.proposals.get(card(s).id)!, "A", 1);
+    expect(withoutSetAside(s, list("B"), 2).items).toHaveLength(1);
+    expect(withoutSetAside(s, list("A"), 3).items).toEqual([]);
+    expect(registerProposals(s, [input()], 3).cards).toEqual([]);
   });
   it("a user's own request may bring back a declined item", () => {
     const s: ProposalStore = { seq: 0, proposals: new Map() };

@@ -392,6 +392,7 @@ it("later hides the card from state and login until it wakes", async () => {
   });
   const woke = await state(tok);
   expect(woke.openProposals.map((p: any) => p.id)).toEqual([c.id]);
+  expect(woke.woke).toEqual([c.id]); // the widget says 「後回しにしていた…」 only for these
   expect(woke.wakeAt).toBeUndefined();
   expect(woke.wakeIn).toBeUndefined();
 });
@@ -438,6 +439,27 @@ it("declining a card whose item already left the list keeps nothing back", async
   expect((await defer(tok, "p1", "decline")).status).toBe(200);
   attentionReply = () => Response.json({ items: [{ ...item, facts: "来月の分" }], total: 1 });
   expect((await login(tok)).find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+});
+
+it("cards that were never put off are not marked as woke", async () => {
+  const tok = await passport();
+  await login(tok);
+  expect((await state(tok)).woke).toEqual([]);
+});
+
+it("later changes nothing when its log cannot be written, so pressing again works", async () => {
+  const tok = await passport();
+  await login(tok);
+  await env.DB.exec("ALTER TABLE proposal_log RENAME TO proposal_log_off");
+  try {
+    // The room throws; the Worker turns it into a 500 (in tests the error reaches the caller).
+    const failed = await defer(tok, "p1", "later").then((r) => r.status, () => "threw");
+    expect([500, "threw"]).toContain(failed);
+  } finally {
+    await env.DB.exec("ALTER TABLE proposal_log_off RENAME TO proposal_log");
+  }
+  expect((await state(tok)).openProposals.map((p: any) => p.id)).toEqual(["p1"]);
+  expect((await defer(tok, "p1", "later")).status).toBe(200);
 });
 
 it("a second defer on the same card is refused", async () => {
