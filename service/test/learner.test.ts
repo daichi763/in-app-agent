@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { locateSource } from "../src/learn-browser";
-import type { Learner } from "../src/learner";
+import { alarmDelay, type Learner } from "../src/learner";
 
 it("kick sets an alarm once and remembers the app", async () => {
   const stub = env.LEARNER!.get(env.LEARNER!.idFromName("shiftnote"));
@@ -26,4 +26,11 @@ it("locateSource returns the widget's locate function", async () => {
   expect(src).toMatch(/^\s*\/\/[^\n]*\n[\s\S]*function locateTarget\(/);
   expect(src).not.toContain("<mimo-locate>");
   expect(src).not.toContain("</mimo-locate>");
+});
+
+it("the next alarm: soon for the next stage, later after a failure, none when idle", () => {
+  expect(alarmDelay("more")).toBe(1000);
+  expect(alarmDelay("retry")).toBe(30_000);
+  expect(alarmDelay("error")).toBe(30_000);
+  expect(alarmDelay("idle")).toBeNull();
 });

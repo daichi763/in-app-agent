@@ -24,6 +24,15 @@ export class LearnError extends Error {
     super(message);
   }
 }
+/** A failure worth trying again later (a browser that did not start); after the last try the run fails with `finalMessage`. */
+export class LearnRetry extends Error {
+  constructor(readonly finalMessage: string, message: string) {
+    super(message);
+  }
+}
+/** What the AI calls had cost when a draft failed, so the run still counts it. */
+export type Spent = { usage: Usage[]; model: string };
+const withSpent = <E>(e: E, spent: Spent): E => (typeof e === "object" && e !== null ? Object.assign(e, { spent }) : e);
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const len = (s: string) => [...s].length;
@@ -198,9 +207,16 @@ export async function draftWithAi(driver: Driver, model: string, p: LearnPrompt,
   const history: unknown[] = [driver.userImages(p.text, p.images)];
   const usage: Usage[] = [];
   let reason = "";
+  let used = model;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const step = await driver.call(model, p.system, [SAVE_DRAFT_TOOL], history, () => {});
+    let step;
+    try {
+      step = await driver.call(model, p.system, [SAVE_DRAFT_TOOL], history, () => {});
+    } catch (e) {
+      throw withSpent(e, { usage, model: used });
+    }
     usage.push(step.usage);
+    used = step.model;
     const use = step.toolUses.find((u) => u.name === "save_draft");
     const checked = use && !use.badInput ? validateDraft(use.input, m) : { error: "save_draft を1回呼んで、下書きを保存してください。" };
     if (!("error" in checked)) return { draft: checked, usage, model: step.model };
@@ -213,7 +229,7 @@ export async function draftWithAi(driver: Driver, model: string, p: LearnPrompt,
       history.push(driver.userItem(reason));
     }
   }
-  throw new LearnError("draft_invalid", `AI の下書きが正しくありませんでした（${reason}）`);
+  throw withSpent(new LearnError("draft_invalid", `AI の下書きが正しくありませんでした（${reason}）`), { usage, model: used });
 }
 
 /** LEARN_FAKE_DRAFT: a fixed draft, checked like the AI's. */

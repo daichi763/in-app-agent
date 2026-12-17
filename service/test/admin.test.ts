@@ -165,7 +165,7 @@ const L = (method: string, path: string, body?: unknown, token: string | null = 
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-const ACCOUNT_BODY = { login_url: "http://app.test/login", tenant_id: "learn", user_id: "learner", token_path: "/mimo/token", login_fields: null, model: null, cap_yen: 3000 };
+const ACCOUNT_BODY = { login_url: "http://localhost:5173/login", tenant_id: "learn", user_id: "learner", token_path: "/mimo/token", login_fields: null, model: null, cap_yen: 3000 };
 
 async function seedLearn() {
   await seedGuides();
@@ -187,6 +187,7 @@ it("the learning account is saved, with the login page on the app's own address 
     { ...ACCOUNT_BODY, cap_yen: 1.5 },
     { ...ACCOUNT_BODY, login_fields: { user: 3 } },
     { ...ACCOUNT_BODY, login_url: "javascript:alert(1)" },
+    { ...ACCOUNT_BODY, login_url: "http://app.test/login" }, // the app's server address, not the screens' (origin)
   ]) expect((await L("PUT", "/shiftnote/account", bad)).status, JSON.stringify(bad)).toBe(400);
   expect((await L("PUT", "/nope/account", ACCOUNT_BODY)).status).toBe(404);
   const ok = await L("PUT", "/shiftnote/account", { ...ACCOUNT_BODY, login_fields: { user: "#login-id" }, model: "claude-opus-5-5" });
@@ -219,6 +220,7 @@ it("start queues a run, refuses a second one, and needs an account and credentia
   const busy = (await start(withCreds))!;
   expect(busy.status).toBe(409);
   expect((await busy.json<any>()).error).toBe("学習はすでに動いています。");
+  expect(kicked).toEqual(["shiftnote", "shiftnote"]); // a stuck run is woken again
   const r = await (await L("GET", "?app=shiftnote")).json<any>();
   expect(r.runs).toHaveLength(1);
   expect(r.runs[0]).toMatchObject({ trigger: "manual", status: "queued" });

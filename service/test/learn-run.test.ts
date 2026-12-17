@@ -3,8 +3,8 @@ import { beforeEach, expect, it } from "vitest";
 import type { AppRecord } from "../src/apps";
 import { signPassport } from "../src/auth";
 import type { Env, Manifest } from "../src/contract";
-import type { Draft, Drafted } from "../src/learn-draft";
-import { defaultLearnModel, learnStep, type LearnDeps, type LearnPort } from "../src/learn-run";
+import { LearnError, LearnRetry, type Draft, type Drafted } from "../src/learn-draft";
+import { defaultLearnModel, LEARN_TEXT, learnStep, type LearnDeps, type LearnPort } from "../src/learn-run";
 import { listRuns, saveLearnAccount, type LearnAccount } from "../src/learn-store";
 import { M } from "./fixtures";
 
@@ -20,12 +20,13 @@ const passportFor = (tenant_id: string, user_id = "learner") =>
   signPassport({ app_id: "shiftnote", tenant_id, user_id, name: "学習用", role: "manager", exp: Math.floor(Date.now() / 1000) + 600 }, "test-shiftnote-secret");
 
 type Log = { opens: number; closes: number; scans: string[]; checks: number; drafts: number; manifests: number };
-function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted> } = {}) {
+function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted>; openFails?: boolean; manifest?: Manifest } = {}) {
   const log: Log = { opens: 0, closes: 0, scans: [], checks: 0, drafts: 0, manifests: 0 };
   let scanCalls = 0;
   const port = (): LearnPort => ({
     async open() {
       log.opens++;
+      if (over.openFails) throw new LearnRetry(LEARN_TEXT.noBrowser, "launch failed");
     },
     passport: () => (over.passport ? over.passport(log.opens) : passportFor("learn")),
     async scan(path) {
@@ -49,7 +50,7 @@ function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: 
       return over.draft ? over.draft() : { draft: DRAFT, usage: [{ input_tokens: 10_000, output_tokens: 2_000 }], model: "claude-opus-5-5" };
     },
     app: () => ({
-      manifest: async () => (log.manifests++, MAN),
+      manifest: async () => (log.manifests++, over.manifest ?? MAN),
       helpSearch: async () => [{ title: "承認のしかた", body: "勤怠の画面で承認します。" }],
     }),
     now: () => NOW,
@@ -184,4 +185,86 @@ it("only one run at a time: a second queued run waits until the first is done", 
 it("defaultLearnModel picks the most capable model of the provider", () => {
   expect(defaultLearnModel("anthropic")).toBe("claude-opus-5-5");
   expect(defaultLearnModel("openai")).toBe("gpt-6.2-sol");
+});
+
+// ---------- after the final review ----------
+
+it("a version that arrived during a run is learned right after it, once", async () => {
+  await queue();
+  await env.DB.prepare("UPDATE apps SET manifest_version = 'v8' WHERE app_id = 'shiftnote'").run();
+  const { d } = deps();
+  await runAll(E, d);
+  const runs = await listRuns(env, "shiftnote");
+  expect(runs.map((r) => [r.trigger, r.version, r.status])).toEqual([
+    ["version", "v8", "done"],
+    ["manual", "v7", "done"],
+  ]);
+});
+
+it("a stage counts as tried before it runs, so one cut off three times fails the run", async () => {
+  await queue();
+  let during = -1;
+  const { d, log } = deps({
+    draft: async () => {
+      during = (await run()).attempts;
+      return { draft: DRAFT, usage: [], model: "claude-opus-5-5" };
+    },
+  });
+  for (let i = 0; i < 4; i++) await learnStep(E, d, "shiftnote"); // 3 scans, then the draft
+  expect(during).toBe(1);
+  expect((await run()).attempts).toBe(0);
+  await queue();
+  const b = deps();
+  for (let i = 0; i < 3; i++) await learnStep(E, b.d, "shiftnote");
+  await env.DB.prepare("UPDATE learn_runs SET attempts = 3 WHERE status = 'running'").run();
+  await learnStep(E, b.d, "shiftnote");
+  expect((await listRuns(env, "shiftnote"))[0]).toMatchObject({ status: "failed", error: "学習の途中で止まりました。" });
+  expect(b.log.drafts).toBe(0);
+  expect(log.drafts).toBe(1);
+});
+
+it("a browser that cannot start is tried again later, then the run fails with the reason", async () => {
+  await queue();
+  const { d, log } = deps({ openFails: true });
+  expect(await learnStep(E, d, "shiftnote")).toBe("retry");
+  expect(await learnStep(E, d, "shiftnote")).toBe("retry");
+  expect(await learnStep(E, d, "shiftnote")).toBe("idle");
+  expect(await run()).toMatchObject({ status: "failed", error: "ブラウザ機能を使えませんでした。" });
+  expect(log.opens).toBe(3);
+});
+
+it("what a failed draft cost is still counted", async () => {
+  const spent = { usage: [{ input_tokens: 10_000, output_tokens: 2_000 }], model: "claude-opus-5-5" };
+  await queue();
+  const a = deps({ draft: async () => Promise.reject(Object.assign(new LearnError("draft_invalid", "形が違います"), { spent })) });
+  await runAll(E, a.d);
+  const first = await run();
+  expect(first).toMatchObject({ status: "failed", error: "形が違います" });
+  expect(first.cost_yen).toBeGreaterThan(0);
+  await queue();
+  const b = deps({ draft: async () => Promise.reject(Object.assign(new Error("network"), { spent })) });
+  await runAll(E, b.d);
+  const second = await run();
+  expect(second.status).toBe("failed");
+  expect(second.cost_yen).toBeCloseTo(first.cost_yen * 3, 5);
+});
+
+it("a step on a screen without an address fails its check instead of passing on another screen", async () => {
+  await env.DB.prepare("INSERT INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', 'dashboard.save', 'dashboard', '保存', '', 'one', '{\"role\":\"button\",\"name\":\"保存\"}')").run();
+  await env.DB.prepare(
+    `INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, verified_version, status_at, updated_at)
+     VALUES ('shiftnote', 'dash', '保存する', '[]', '[{"page":"dashboard","target":"dashboard.save","say":"保存","advance":"click"}]', '["dashboard"]', NULL, 'approved', 'v6', 1, 1)`,
+  ).run();
+  await queue();
+  const { d } = deps();
+  await runAll(E, d);
+  expect(await env.DB.prepare("SELECT status, note FROM guides WHERE id = 'dash'").first()).toEqual({ status: "broken", note: "1 番目の段: 画面のアドレスがないため確かめられません" });
+});
+
+it("an app with no screen to open stops before reading anything else", async () => {
+  await queue();
+  const { d, log } = deps({ manifest: { ...MAN, pages: MAN.pages.map(({ path: _p, ...p }) => p) } });
+  await runAll(E, d);
+  expect(await run()).toMatchObject({ status: "failed", error: LEARN_TEXT.noPages });
+  expect(log.drafts).toBe(0);
 });

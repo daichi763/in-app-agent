@@ -3,7 +3,7 @@
 import type { AppRecord } from "./apps";
 import type { Env } from "./contract";
 import type { Target } from "./guides";
-import { LearnError } from "./learn-draft";
+import { LearnError, LearnRetry } from "./learn-draft";
 import type { Box } from "./learn-merge";
 import { LEARN_TEXT, type LearnPort } from "./learn-run";
 import type { LearnAccount } from "./learn-store";
@@ -36,7 +36,8 @@ type Browser = import("@cloudflare/playwright").Browser;
 export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, creds: { id: string; password: string }): LearnPort {
   let browser: Browser | null = null;
   let page: Page | null = null;
-  const base = app.base_url.replace(/\/$/, "");
+  // The screens live where the widget runs (origin), which may differ from the server address the service calls (base_url).
+  const base = app.origin.replace(/\/$/, "");
   const docOf = (u: URL) => u.origin + u.pathname + u.search;
   const open = async (path: string) => {
     const to = new URL(path, base + "/");
@@ -55,8 +56,8 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
         browser = await launch(env.BROWSER as never);
         page = await browser.newPage({ viewport: VIEW });
       } catch (e) {
-        console.error("[mimo] browser:", (e as Error).message);
-        throw new LearnError("no_browser", LEARN_TEXT.noBrowser);
+        // Often a limit on how often a browser may start: try again later.
+        throw new LearnRetry(LEARN_TEXT.noBrowser, `browser: ${(e as Error).message}`);
       }
       const f = account.login_fields ?? {};
       try {

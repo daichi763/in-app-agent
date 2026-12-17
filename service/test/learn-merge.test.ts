@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import type { Guide, Target } from "../src/guides";
 import type { Draft } from "../src/learn-draft";
+import { recordMiss } from "../src/guides";
 import { applyLearning, planChecks, type CheckResult } from "../src/learn-merge";
 import { M } from "./fixtures";
 
@@ -42,7 +43,7 @@ it("an approved guide that still works stays approved on the new version", async
   await putGuide("ok", "approved");
   const s = await applyLearning(env, "shiftnote", "v2", draftOf([]), new Map([["ok:approved", pass()]]), NOW);
   expect(s).toEqual({ kept: 1, updated_places: 0, broken: 0, drafts: 0, unverified: 0 });
-  expect(await guide("ok")).toMatchObject({ status: "approved", verified_version: "v2", status_at: 1 });
+  expect(await guide("ok")).toMatchObject({ status: "approved", verified_version: "v2", status_at: NOW });
   expect(JSON.parse((await target("attendance.approve")).locator)).toEqual(OLD.locator);
   expect(JSON.parse((await target("attendance.approve")).box)).toEqual(BOX);
 });
@@ -70,6 +71,37 @@ it("an approved guide that fails everywhere is set aside with the reason", async
   const s = await applyLearning(env, "shiftnote", "v2", draftOf([]), new Map([["ok:approved", fail()]]), NOW);
   expect(s.broken).toBe(1);
   expect(await guide("ok")).toMatchObject({ status: "broken", title: "題名 ok", note: "1 番目の段: 場所が見つかりません", status_at: NOW, verified_version: "v1" });
+});
+
+it("an approved guide takes the draft's places even when a set-aside guide uses the same place", async () => {
+  await putGuide("off", "disabled");
+  await putGuide("ok", "approved");
+  const r = new Map([["ok:approved", fail()], ["ok:approved_with_draft_places", pass()]]);
+  await applyLearning(env, "shiftnote", "v2", draftOf([]), r, NOW);
+  expect(await guide("ok")).toMatchObject({ status: "approved", verified_version: "v2" });
+  expect(JSON.parse((await target("attendance.approve")).locator)).toEqual(NEW.locator);
+  expect((await guide("off")).status).toBe("disabled");
+});
+
+it("a verified draft writes its place even when a set-aside guide uses the same place", async () => {
+  await putGuide("off", "disabled");
+  await applyLearning(env, "shiftnote", "v2", draftOf([dg("fresh")]), new Map([["fresh:draft", pass()]]), NOW);
+  expect(await guide("fresh")).toMatchObject({ status: "draft", verified_version: "v2" });
+  expect(JSON.parse((await target("attendance.approve")).locator)).toEqual(NEW.locator);
+});
+
+it("misses reported before the relearn do not count after it", async () => {
+  await env.DB.prepare("DELETE FROM guide_misses").run();
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO apps (app_id, base_url, origin, secret_name, manifest_version) VALUES ('shiftnote', 'http://app.test', 'http://app.test', 'APP_SECRET_SHIFTNOTE', 'v2')",
+  ).run();
+  await putGuide("ok", "approved"); // verified on v1, the app is on v2: misses are recorded but do not break it
+  const pp = (t: string) => ({ app_id: "shiftnote", tenant_id: t, user_id: "u0", name: "森", role: "manager", exp: 2e9 });
+  await recordMiss(env, pp("t1"), "ok", 0, NOW - 20);
+  await recordMiss(env, pp("t2"), "ok", 0, NOW - 10);
+  await applyLearning(env, "shiftnote", "v2", draftOf([]), new Map([["ok:approved", pass()]]), NOW);
+  await recordMiss(env, pp("t3"), "ok", 0, NOW + 10);
+  expect((await guide("ok")).status).toBe("approved");
 });
 
 it("a disabled guide is never touched, even if the draft has the same id", async () => {

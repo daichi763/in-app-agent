@@ -12,6 +12,13 @@ import { anthropicModelClient } from "./model";
 import { modelInfo } from "./models";
 
 const NEXT_STAGE_MS = 1000;
+// After a failure (a browser that did not start, an error in the stage): wait longer, so a limit on starting browsers can pass.
+const RETRY_MS = 30_000;
+
+/** When to run the next stage: null when there is nothing left. */
+export function alarmDelay(r: "more" | "retry" | "idle" | "error"): number | null {
+  return r === "more" ? NEXT_STAGE_MS : r === "idle" ? null : RETRY_MS;
+}
 
 export function learnDeps(env: Env): LearnDeps {
   return {
@@ -41,7 +48,15 @@ export class Learner extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const app = await this.ctx.storage.get<string>("app");
     if (!app) return;
-    const r = await learnStep(this.env, learnDeps(this.env), app);
-    if (r === "more") await this.ctx.storage.setAlarm(Date.now() + NEXT_STAGE_MS);
+    let r: "more" | "retry" | "idle" | "error";
+    try {
+      r = await learnStep(this.env, learnDeps(this.env), app);
+    } catch (e) {
+      // learnStep keeps its own errors; this is D1 or the like. Try again later: the stage was counted as tried.
+      console.error(`[mimo] learner ${app}:`, (e as Error).message);
+      r = "error";
+    }
+    const delay = alarmDelay(r);
+    if (delay !== null) await this.ctx.storage.setAlarm(Date.now() + delay);
   }
 }

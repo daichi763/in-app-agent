@@ -56,7 +56,9 @@ function fakeDriver(replies: Step[]) {
     userImages: (text, images) => ({ role: "user", content: [...images.map((i) => ({ image: i.data })), { text }] }),
     async call(_m, _s, tools, history) {
       calls.push({ history: [...history], tools });
-      return replies[calls.length - 1];
+      const r = replies[calls.length - 1];
+      if (!r) throw new Error("network");
+      return r;
     },
     toolResults: (rs) => rs.map((r) => ({ result: r })),
     isApiError: () => false,
@@ -80,10 +82,19 @@ describe("draftWithAi", () => {
   it("gives up after the second bad answer", async () => {
     const { d, calls } = fakeDriver([step({ stop: "end", toolUses: [] }), step({ stop: "end", toolUses: [] })]);
     const e = await draftWithAi(d, "claude-opus-5-5", P, M).catch((x) => x);
+    expect(e.spent).toMatchObject({ model: expect.any(String) });
+    expect(e.spent.usage).toHaveLength(2);
     expect(e).toBeInstanceOf(LearnError);
     expect(e.code).toBe("draft_invalid");
     expect(calls).toHaveLength(2);
   });
+});
+
+it("an error on the retry still carries what the first call cost", async () => {
+  const { d } = fakeDriver([step({ stop: "end", toolUses: [] })]);
+  const e = await draftWithAi(d, "claude-opus-5-5", P, M).catch((x) => x);
+  expect(e.message).toBe("network");
+  expect(e.spent.usage).toHaveLength(1);
 });
 
 it("learnPrompt sends the scans and shots but no field values or contact details", () => {

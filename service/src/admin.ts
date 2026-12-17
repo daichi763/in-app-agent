@@ -84,7 +84,7 @@ async function learnAdmin(req: Request, url: URL, env: Env, now: number, deps: A
   if (!app) return json({ error: "not_found" }, 404);
 
   if (m[2] === "account" && req.method === "PUT") {
-    const a = parseLearnAccount(await req.json().catch(() => null), appId, app.base_url);
+    const a = parseLearnAccount(await req.json().catch(() => null), appId, app.origin);
     if ("error" in a) return json(a, 400);
     await saveLearnAccount(env, a, now);
     return json(await getLearnAccount(env, appId));
@@ -93,7 +93,11 @@ async function learnAdmin(req: Request, url: URL, env: Env, now: number, deps: A
     if (!(await getLearnAccount(env, appId))) return json({ error: LEARN_TEXT.noAccount }, 400);
     if (!learnCredentials(env, appId)) return json({ error: `ログイン情報（${learnSecretName(appId)}）が設定されていません。` }, 400);
     const r = await queueRun(env, appId, "manual", null, now);
-    if ("error" in r) return r.error === "busy" ? json({ error: LEARN_TEXT.busy }, 409) : json({ error: LEARN_TEXT.noAccount }, 400);
+    if ("error" in r) {
+      if (r.error !== "busy") return json({ error: LEARN_TEXT.noAccount }, 400);
+      await deps.kick(env, appId); // wakes a run whose alarm was lost; an alarm already set is left as it is
+      return json({ error: LEARN_TEXT.busy }, 409);
+    }
     await deps.kick(env, appId);
     return json(r, 202);
   }
@@ -108,7 +112,7 @@ async function learnAdmin(req: Request, url: URL, env: Env, now: number, deps: A
 const field = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
 
 /** The learning account as the admin entered it. The login page must be on the app's own address (the password goes there). */
-export function parseLearnAccount(b: unknown, appId: string, baseUrl: string): LearnAccount | { error: string } {
+export function parseLearnAccount(b: unknown, appId: string, appOrigin: string): LearnAccount | { error: string } {
   if (typeof b !== "object" || b === null || Array.isArray(b)) return { error: "本文が読めません。" };
   const x = b as Record<string, unknown>;
   let login: URL;
@@ -118,7 +122,7 @@ export function parseLearnAccount(b: unknown, appId: string, baseUrl: string): L
     return { error: "ログイン画面の URL が読めません。" };
   }
   if (!/^https?:$/.test(login.protocol)) return { error: "ログイン画面の URL は http か https にしてください。" };
-  if (login.origin !== new URL(baseUrl).origin) return { error: "ログイン画面は、アプリと同じアドレスにしてください。" };
+  if (login.origin !== new URL(appOrigin).origin) return { error: "ログイン画面は、アプリと同じアドレスにしてください。" };
   if (!field(x.tenant_id, 100) || !field(x.user_id, 100)) return { error: "会社と利用者の ID は1〜100文字にしてください。" };
   const tokenPath = x.token_path === undefined || x.token_path === null || x.token_path === "" ? "/mimo/token" : x.token_path;
   if (typeof tokenPath !== "string" || !tokenPath.startsWith("/") || tokenPath.length > 200) return { error: "通行証の受け口は / で始まる200文字までにしてください。" };

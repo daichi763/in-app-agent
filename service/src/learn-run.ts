@@ -8,9 +8,9 @@ import { appSecret, verifyPassport } from "./auth";
 import { costYen } from "./budget";
 import type { Env, HelpArticle, Manifest } from "./contract";
 import { rowToGuide, rowToTarget, type Guide, type GuideRow, type Target, type TargetRow } from "./guides";
-import { LearnError, learnPrompt, type Draft, type Drafted, type LearnPrompt, type ScanPageResult } from "./learn-draft";
+import { LearnError, learnPrompt, LearnRetry, type Draft, type Drafted, type LearnPrompt, type ScanPageResult, type Spent } from "./learn-draft";
 import { applyLearning, checkKey, planChecks, type Box, type CheckItem, type CheckResult } from "./learn-merge";
-import { getLearnAccount, getShot, learnCredentials, learnSecretName, monthLearnCost, saveShot, type LearnAccount, type LearnRun } from "./learn-store";
+import { getLearnAccount, getShot, learnCredentials, learnSecretName, monthLearnCost, queueRun, saveShot, type LearnAccount, type LearnRun } from "./learn-store";
 import { modelInfo, type Provider } from "./models";
 
 export interface LearnPort {
@@ -51,6 +51,7 @@ export const LEARN_TEXT = {
   busy: "学習はすでに動いています。",
   stopped: "学習の途中で止まりました。",
   noApp: "アプリが登録されていません。",
+  noPages: "開ける画面（path のある画面）がマニフェストにありません。",
 } as const;
 const MAX_ATTEMPTS = 3;
 const CHECKS_PER_STAGE = 5;
@@ -62,17 +63,19 @@ export function defaultLearnModel(provider: Provider): string {
 
 type RunRow = LearnRun & { state: string | null };
 
-/** Advances the app's oldest open run by one stage. "more": call again. */
-export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promise<"more" | "idle"> {
+/** Advances the app's oldest open run by one stage. "more": call again soon; "retry": call again after a while. */
+export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promise<"more" | "retry" | "idle"> {
   const run = await env.DB.prepare("SELECT * FROM learn_runs WHERE app_id = ? AND status IN ('queued','running') ORDER BY id LIMIT 1").bind(appId).first<RunRow>();
   if (!run) return "idle";
   const now = deps.now();
-  if (run.status === "queued") {
-    await env.DB.prepare("UPDATE learn_runs SET status = 'running', started_at = ? WHERE id = ?").bind(now, run.id).run();
-  }
-  const state: LearnState = run.state ? (JSON.parse(run.state) as LearnState) : { stage: "scan", page: 0, scans: {} };
+  // A stage counts as tried before it runs, so one that is cut off without reaching the catch below
+  // (the Worker stopped, the alarm ran out of time) still counts toward the limit.
+  if (run.attempts >= MAX_ATTEMPTS) return fail(env, run.id, appId, LEARN_TEXT.stopped, now, 0, undefined);
+  await env.DB.prepare("UPDATE learn_runs SET status = 'running', started_at = COALESCE(started_at, ?), attempts = attempts + 1 WHERE id = ?").bind(now, run.id).run();
+  let state: LearnState = { stage: "scan", page: 0, scans: {} };
   let port: LearnPort | null = null;
   try {
+    if (run.state) state = JSON.parse(run.state) as LearnState;
     const account = await getLearnAccount(env, appId);
     if (!account) throw new LearnError("app_error", LEARN_TEXT.noAccount);
     const app = await getApp(env, appId);
@@ -93,8 +96,10 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
       if (!state.manifest) {
         const client = deps.app(app, token);
         state.manifest = await client.manifest();
+        if (!state.manifest.pages.some((x) => x.path)) throw new LearnError("app_error", LEARN_TEXT.noPages);
         state.help = await collectHelp(client, state.manifest);
-        await env.DB.prepare("UPDATE learn_runs SET version = ? WHERE id = ?").bind(state.manifest.version, run.id).run();
+        // A version run keeps the version it was queued for (that is what keeps it from being queued twice).
+        await env.DB.prepare("UPDATE learn_runs SET version = ? WHERE id = ? AND version IS NULL").bind(state.manifest.version, run.id).run();
       }
       const pages = state.manifest.pages.filter((x) => x.path);
       const page = pages[state.page ?? 0];
@@ -144,29 +149,44 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
       await env.DB.prepare("UPDATE learn_runs SET status = 'done', state = NULL, summary = ?, finished_at = ?, attempts = 0 WHERE id = ?")
         .bind(JSON.stringify(summary), now, run.id)
         .run();
-      return next(env, appId);
+      return next(env, appId, version, now);
     }
     await env.DB.prepare("UPDATE learn_runs SET state = ?, attempts = 0, cost_yen = cost_yen + ? WHERE id = ?").bind(JSON.stringify(state), cost, run.id).run();
     return "more";
   } catch (e) {
-    if (e instanceof LearnError) return fail(env, run.id, appId, e.message, now);
+    const spent = spentYen(env, e);
+    const learned = state.manifest?.version;
+    if (e instanceof LearnError) return fail(env, run.id, appId, e.message, now, spent, learned);
     console.error(`[mimo] learning ${appId} stage ${state.stage}:`, (e as Error).message);
-    const attempts = run.attempts + 1;
-    if (attempts >= MAX_ATTEMPTS) return fail(env, run.id, appId, LEARN_TEXT.stopped, now);
-    await env.DB.prepare("UPDATE learn_runs SET attempts = ? WHERE id = ?").bind(attempts, run.id).run();
-    return "more";
+    if (run.attempts + 1 >= MAX_ATTEMPTS) return fail(env, run.id, appId, e instanceof LearnRetry ? e.finalMessage : LEARN_TEXT.stopped, now, spent, learned);
+    if (spent) await env.DB.prepare("UPDATE learn_runs SET cost_yen = cost_yen + ? WHERE id = ?").bind(spent, run.id).run();
+    return e instanceof LearnRetry ? "retry" : "more";
   } finally {
     if (port) await (port as LearnPort).close().catch(() => {});
   }
 }
 
-async function fail(env: Env, id: number, appId: string, message: string, now: number): Promise<"more" | "idle"> {
-  await env.DB.prepare("UPDATE learn_runs SET status = 'failed', state = NULL, error = ?, finished_at = ? WHERE id = ?").bind(message, now, id).run();
-  return next(env, appId);
+async function fail(env: Env, id: number, appId: string, message: string, now: number, spent: number, learned: string | undefined): Promise<"more" | "idle"> {
+  await env.DB.prepare("UPDATE learn_runs SET status = 'failed', state = NULL, error = ?, finished_at = ?, cost_yen = cost_yen + ? WHERE id = ?")
+    .bind(message, now, spent, id)
+    .run();
+  return next(env, appId, learned, now);
 }
-async function next(env: Env, appId: string): Promise<"more" | "idle"> {
+/** After a run ends: if the app's version moved on while it ran, learn that version too (once: queueRun skips a version already queued). */
+async function next(env: Env, appId: string, learned: string | undefined, now: number): Promise<"more" | "idle"> {
+  const app = await env.DB.prepare("SELECT manifest_version FROM apps WHERE app_id = ?").bind(appId).first<{ manifest_version: string | null }>();
+  const current = app?.manifest_version;
+  if (current && current !== learned) await queueRun(env, appId, "version", current, now);
   const q = await env.DB.prepare("SELECT 1 FROM learn_runs WHERE app_id = ? AND status IN ('queued','running')").bind(appId).first();
   return q ? "more" : "idle";
+}
+
+/** What the AI calls of a failed draft had cost (draftWithAi puts it on the error). */
+function spentYen(env: Env, e: unknown): number {
+  const s = (e as { spent?: Spent } | null)?.spent;
+  if (!s || !Array.isArray(s.usage)) return 0;
+  const fx = Number(env.FX_JPY_PER_USD) || 150;
+  return s.usage.reduce((sum, u) => sum + costYen(s.model, u, fx), 0);
 }
 
 /** The passport must be the app's own, for the registered learning account. */
@@ -210,6 +230,8 @@ async function existingGuides(env: Env, appId: string): Promise<{ guides: Guide[
 async function checkOne(port: LearnPort, item: CheckItem): Promise<CheckResult> {
   const boxes: Record<string, Box> = {};
   for (const [i, s] of item.steps.entries()) {
+    // Without an address the browser would look at whatever screen is open: never call that a pass.
+    if (!s.path) return { ok: false, reason: `${i + 1} 番目の段: 画面のアドレスがないため確かめられません` };
     const [found] = await port.check(s.path, [s.target]);
     const n = found?.n ?? 0;
     if (n === 0) return { ok: false, reason: `${i + 1} 番目の段: 場所が見つかりません` };

@@ -76,9 +76,9 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
   const draftGuides = new Map((draft?.guides ?? []).map((g) => [g.id, g]));
   const result = (id: string, source: CheckSource): CheckResult => results.get(checkKey(id, source)) ?? { ok: false, reason: UNCHECKED };
 
-  // Places that must stay as they are: used by a guide a person set aside, or by an approved guide that still works where it is.
+  // Places that must stay as they are: used by an approved guide that still works where it is.
+  // A guide a person set aside is never shown, and using it again needs a new check, so its places may move.
   const keep = new Set<string>();
-  for (const g of guides.values()) if (g.status === "disabled") g.steps.forEach((s) => keep.add(s.target));
 
   const summary: LearnSummary = { kept: 0, updated_places: 0, broken: 0, drafts: 0, unverified: 0 };
   const stmts: D1PreparedStatement[] = [];
@@ -106,11 +106,12 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
   for (const g of guides.values()) {
     if (g.status !== "approved") continue;
     const asIs = result(g.id, "approved");
+    // Checked again on this version: misses reported before now (status_at) no longer count toward "broken".
     if (asIs.ok) {
       summary.kept++;
       setBoxes(asIs);
       g.steps.forEach((s) => keep.add(s.target));
-      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ? WHERE app_id = ? AND id = ?").bind(version, appId, g.id));
+      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, status_at = ? WHERE app_id = ? AND id = ?").bind(version, now, appId, g.id));
       continue;
     }
     const moved = result(g.id, "approved_with_draft_places");
@@ -121,7 +122,7 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
         const t = drafted.get(s.target);
         if (t) placeTargets.set(t.id, t);
       }
-      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, note = NULL WHERE app_id = ? AND id = ?").bind(version, appId, g.id));
+      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, note = NULL, status_at = ? WHERE app_id = ? AND id = ?").bind(version, now, appId, g.id));
       continue;
     }
     summary.broken++;
