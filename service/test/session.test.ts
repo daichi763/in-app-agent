@@ -341,3 +341,23 @@ it("a long page name (a document title) is cut, not refused", async () => {
   const bad = await post("/v1/turn", { trigger: { kind: "action_result", proposalTitle: "t", optionLabel: "l", result: "r", ok: "yes" } }, tok);
   expect(bad.status).toBe(400);
 });
+
+it("a dismissed item stays away until the next login, and the login count is saved", async () => {
+  const tok = await passport();
+  const room = env.MIMO_SESSION.get(env.MIMO_SESSION.idFromName(roomName("shiftnote", tenant, "u0")));
+  await login(tok);
+  await runInDurableObject(room as any, async (obj: any) => {
+    expect(obj.room.store.logins).toBe(1);
+    obj.room.store.proposals.get("p1").options.push({ id: "p1o3", label: "見送る", action: "dismiss" });
+  });
+  await post("/v1/choose", { proposalId: "p1", optionId: "p1o3" }, tok);
+  const ev = await events(await post("/v1/turn", { trigger: { kind: "external_event", text: "日報の締め切り" } }, tok));
+  expect(ev.filter((e) => e.type === "proposals")).toEqual([]);
+  await runInDurableObject(room as any, async (_obj: any, ctx: DurableObjectState) => {
+    const s: any = await ctx.storage.get("state");
+    expect(s.logins).toBe(1);
+    expect(new Map(s.proposals).get("p1")).toMatchObject({ status: "dismissed", closedAtLogin: 1 });
+  });
+  const again = await login(tok);
+  expect(again.find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+});

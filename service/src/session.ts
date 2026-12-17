@@ -17,7 +17,7 @@ import { redact } from "./redact";
 export const RETENTION_MS = 30 * 86_400_000;
 
 type Room = { messages: unknown[]; messagesSince?: number; notes: string[]; store: ProposalStore; lastActive: number; provider?: Provider };
-type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number; provider?: Provider };
+type Stored = { messages: unknown[]; messagesSince?: number; notes: string[]; seq: number; proposals: [string, Proposal][]; lastActive: number; provider?: Provider; logins?: number };
 
 const KEEP_CLOSED = 50; // closed cards kept so rules do not show the same item again
 const KEEP_NOTES = 20;
@@ -42,7 +42,7 @@ export class MimoSession extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const s = await ctx.storage.get<Stored>("state");
-      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals) }, lastActive: s.lastActive, provider: s.provider };
+      if (s) this.room = { messages: s.messages, messagesSince: s.messagesSince, notes: s.notes, store: { seq: s.seq, proposals: new Map(s.proposals), logins: s.logins }, lastActive: s.lastActive, provider: s.provider };
     });
   }
 
@@ -67,7 +67,7 @@ export class MimoSession extends DurableObject<Env> {
     const r = this.room;
     r.lastActive = Date.now();
     this.prune(r.lastActive);
-    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive, provider: r.provider };
+    const s: Stored = { messages: r.messages, messagesSince: r.messagesSince, notes: r.notes, seq: r.store.seq, proposals: [...r.store.proposals], lastActive: r.lastActive, provider: r.provider, logins: r.store.logins };
     await this.ctx.storage.put("state", s);
     await this.ctx.storage.setAlarm(r.lastActive + RETENTION_MS);
   }
@@ -98,6 +98,8 @@ export class MimoSession extends DurableObject<Env> {
     this.ctx.waitUntil(
       this.serial(async () => {
         try {
+          // A login starts a new round: items closed before it may be shown again.
+          if (body.trigger.kind === "login") this.room.store.logins = (this.room.store.logins ?? 0) + 1;
           await this.runTurn(caller, body.trigger, emit, body.view);
         } catch (e) {
           console.error("[turn]", e);
@@ -176,7 +178,10 @@ export class MimoSession extends DurableObject<Env> {
           }
         }
       }
-      if (close) p.status = o.action === "dismiss" ? "dismissed" : "done";
+      if (close) {
+        p.status = o.action === "dismiss" ? "dismissed" : "done";
+        p.closedAtLogin = this.room.store.logins ?? 0;
+      }
       await this.log(caller.passport, p, o.label, o.action, result);
       await this.save();
       return reply({ ...result, kind: "executed" });
