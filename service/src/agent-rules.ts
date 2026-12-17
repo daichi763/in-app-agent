@@ -1,6 +1,7 @@
 // Turns without the AI: no API key, the monthly budget used up, or the API failing.
 // Cards come straight from the app's attention list, so the panel keeps working.
-import type { AttentionItem, AttentionList, Emit, Trigger } from "./contract";
+import type { AttentionItem, AttentionList, Emit, Manifest, Trigger } from "./contract";
+import { EMPTY_GUIDES, guideForAction, matchGuide, toClientGuide, type GuideSet } from "./guides";
 import { LIMITS, openProposals, registerProposals, type ProposalInput, type ProposalStore } from "./proposals";
 
 export type RulesReason = "no_ai" | "budget" | "error";
@@ -48,8 +49,19 @@ export async function runRulesTurn(ctx: {
   helpUrl?: string;
   /** Delay per character when "typing". Tests pass 0. */
   typingMs?: number;
+  /** Guides this user may be offered, with the manifest they were checked against. */
+  guides?: () => Promise<{ set: GuideSet; manifest: Manifest }>;
 }): Promise<void> {
   const { trigger, emit, store } = ctx;
+  // Read once, when needed; guides that cannot be read only mean no guide this turn.
+  let loaded: Promise<{ set: GuideSet; manifest?: Manifest }> | undefined;
+  const guides = () =>
+    (loaded ??= ctx.guides
+      ? ctx.guides().catch((e) => {
+          console.error("[rules] guides", e);
+          return { set: EMPTY_GUIDES, manifest: undefined };
+        })
+      : Promise.resolve({ set: EMPTY_GUIDES, manifest: undefined }));
   const typing = ctx.typingMs ?? 18;
   emit({ type: "mode", mode: "rules" });
   if (ctx.reason === "budget") emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
@@ -68,8 +80,9 @@ export async function runRulesTurn(ctx: {
       .filter((i) => !kinds.has(i.id) && !i.suggested_actions.some((a) => !BUILTIN.has(a.action) && jobs.has(job(a.action, a.params))))
       .slice(0, LIMITS.proposals);
   };
-  const show = (items: AttentionItem[]) => {
-    const { cards } = registerProposals(store, items.map(toProposal), Date.now());
+  const show = async (items: AttentionItem[]) => {
+    const { set } = await guides();
+    const { cards } = registerProposals(store, items.map(toProposal), Date.now(), { guideFor: (a) => guideForAction(set, a)?.id });
     if (cards.length) emit({ type: "proposals", proposals: cards });
   };
 
@@ -80,7 +93,7 @@ export async function runRulesTurn(ctx: {
       const total = items.length + openProposals(store).length;
       if (!total) return say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことはありません。`, typing);
       await say(emit, `おはようございます、${ctx.userName}さん。いま対応が必要なことが${total}件あります。急ぎのものから順にお見せします。`, typing);
-      if (items.length) show(items);
+      if (items.length) await show(items);
       return;
     }
     case "action_result": {
@@ -96,6 +109,12 @@ export async function runRulesTurn(ctx: {
       return show(items);
     }
     case "user_message": {
+      const { set, manifest } = await guides();
+      const g = manifest ? matchGuide(trigger.text, set) : undefined;
+      if (g && manifest) {
+        await say(emit, `一緒にやりましょう。「${g.title}」をご案内します。`, typing);
+        return emit({ type: "guide", guide: toClientGuide(g, set, manifest) });
+      }
       const help = ctx.helpUrl ? `ヘルプセンター（${ctx.helpUrl}）をご覧ください。` : "ヘルプセンターをご覧ください。";
       if (ctx.reason === "budget") return say(emit, `今月のAI利用枠を使い切ったため、質問にはお答えできません。${help}`, typing);
       return say(emit, "いまはAIに接続していないため、自由な質問にはお答えできません。AIに接続すると、ヘルプ記事と画面のデータをもとにお答えします。", typing);

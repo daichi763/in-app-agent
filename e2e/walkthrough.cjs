@@ -220,7 +220,7 @@ async function main() {
         await route.fulfill({ response: res, json: { ...body, exp: Math.floor(Date.now() / 1000) + 3600 } });
       });
       // 質問を1つ送り、画面部品にその通行証を持たせる
-      await page.locator(".agent-input input").fill("打刻修正はどこで承認しますか？");
+      await page.locator(".agent-input input").fill("有給はいつ消えますか？");
       await page.locator(".agent-input button").click();
       await waitLog("自由な質問にはお答えできません");
       // 待つ間に、通行証の期限で閉じた出来事の受信がつなぎ直して 401 を受けることもある（どちらでも取り直しの道を通る）

@@ -7,6 +7,7 @@ import type { ClientProposal, Manifest, Priority, Proposal, ProposalOption } fro
 export const LIMITS = { proposals: 5, options: 3, label: 20, title: 40, summary: 300 } as const;
 export const BUILTIN_ACTIONS = ["open_page", "dismiss"] as const;
 export const SOURCE_ID_MAX = 100;
+export const GUIDE_OPTION_LABEL = "自分で操作する";
 
 export type ProposalInput = {
   title: string;
@@ -103,7 +104,7 @@ export function registerProposals(
   store: ProposalStore,
   list: ProposalInput[],
   now: number,
-  opts: { allowClosed?: boolean } = {},
+  opts: { allowClosed?: boolean; guideFor?: (action: string) => string | undefined } = {},
 ): { cards: ClientProposal[]; skipped: string[] } {
   const cards: ClientProposal[] = [];
   const skipped: string[] = [];
@@ -120,12 +121,18 @@ export function registerProposals(
       continue;
     }
     const id = `p${++store.seq}`;
+    const options: ProposalOption[] = p.options.map((o, i) => ({ ...o, id: `${id}o${i + 1}` }));
+    // A card whose job has a guide also offers to show where to do it by hand (it changes no data).
+    const guide = options.length < LIMITS.options && opts.guideFor
+      ? options.filter((o) => !(BUILTIN_ACTIONS as readonly string[]).includes(o.action)).map((o) => opts.guideFor!(o.action)).find((g) => g !== undefined)
+      : undefined;
+    if (guide !== undefined) options.push({ id: `${id}o${options.length + 1}`, label: GUIDE_OPTION_LABEL, action: "guide", guide });
     const stored: Proposal = {
       id,
       title: p.title,
       summary: p.summary,
       priority: p.priority,
-      options: p.options.map((o, i) => ({ ...o, id: `${id}o${i + 1}` })),
+      options,
       status: "open",
       createdAt: now,
       ...(p.kind !== undefined ? { kind: p.kind } : {}),

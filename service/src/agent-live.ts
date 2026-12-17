@@ -8,7 +8,7 @@ import { runRulesTurn } from "./agent-rules";
 import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
 import { modelInfo, type Provider } from "./models";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prompt";
-import { EMPTY_GUIDES, findPlaces, toClientGuide, type ClientGuide, type GuideSet } from "./guides";
+import { EMPTY_GUIDES, findPlaces, guideForAction, toClientGuide, type ClientGuide, type GuideSet } from "./guides";
 import { openProposals, registerProposals, validateProposals, type ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
@@ -105,7 +105,7 @@ export async function runLiveTurn(ctx: {
 
   let allowed = await budgetAllows();
   if (!allowed) {
-    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url });
+    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
   }
   emit({ type: "mode", mode: "live" });
 
@@ -145,7 +145,7 @@ export async function runLiveTurn(ctx: {
     for (let call = 0; call < MAX_CALLS; call++) {
       if (!allowed) {
         if (!emitted) {
-          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url });
+          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
         }
         emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
         return;
@@ -204,7 +204,10 @@ export async function runLiveTurn(ctx: {
         const v = validateProposals(u.input, m);
         if (!v.ok) return result(v.errors.join("\n"), true);
         // What the user asks for themselves may bring back a card they closed earlier in this login.
-        const { cards, skipped } = registerProposals(session.store, v.proposals, ctx.now(), { allowClosed: trigger.kind === "user_message" });
+        const { cards, skipped } = registerProposals(session.store, v.proposals, ctx.now(), {
+          allowClosed: trigger.kind === "user_message",
+          guideFor: (a) => guideForAction(guides, a)?.id,
+        });
         const dup = skipped.join("、");
         if (!cards.length) return result(`（${dup}）はすでに出ています。重ねて出さないでください。`);
         shownTitles.push(...cards.map((c) => c.title));

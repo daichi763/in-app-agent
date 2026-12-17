@@ -53,7 +53,8 @@ export type Trigger =
   | { kind: "action_result"; proposalTitle: string; optionLabel: string; result: string; /** false: it did not go through */ ok?: boolean }
   | { kind: "external_event"; text: string };
 
-export type ProposalOption = { id: string; label: string; action: string; params?: Record<string, unknown>; page?: string };
+/** action "guide" is the service's own 「自分で操作する」: guide names the guide it starts (never sent to the widget). */
+export type ProposalOption = { id: string; label: string; action: string; params?: Record<string, unknown>; page?: string; guide?: string };
 export type Proposal = {
   id: string;
   title: string;

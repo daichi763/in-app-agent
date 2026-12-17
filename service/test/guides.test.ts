@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Manifest } from "../src/contract";
-import { findPlaces, guideForAction, loadGuideSet, toClientGuide, type Guide, type Target } from "../src/guides";
+import { findPlaces, guideForAction, loadGuideSet, matchGuide, toClientGuide, type Guide, type Target } from "../src/guides";
 import { GUIDES, M } from "./fixtures";
 
 const allPages = M.pages;
@@ -105,4 +105,22 @@ it("finds places by the words of a query in their label, description and page na
   expect(findPlaces("承認、打刻", GUIDES, M).map((p) => p.target_id)).toContain("attendance.approve");
   expect(findPlaces("天気", GUIDES, M)).toEqual([]);
   expect(findPlaces("勤怠", GUIDES, M)[0]).toEqual({ target_id: "attendance.approve", label: "承認ボタン", page: "勤怠", description: "打刻修正の申請の行にある承認ボタン" });
+});
+
+it("matches a question to a guide by its title or phrases", () => {
+  const g = (id: string, title: string, phrases: string[]): Guide => ({ id, title, phrases, steps: [], pages: [], status: "approved", status_at: 0, updated_at: 0 });
+  const set = {
+    guides: [
+      g("approve_corrections", "打刻修正を承認する", ["打刻の申請を通したい", "打刻修正の承認のしかた"]),
+      g("contact_candidates", "欠員を候補者に連絡する", ["シフトの穴を埋めたい", "欠員の連絡のしかた"]),
+      g("search_employee", "従業員を探す", ["従業員を検索したい", "スタッフを見つけたい"]),
+      g("send_reminder", "日報のリマインドを送る", ["日報を催促したい", "未提出の人に知らせたい"]),
+    ],
+    targets: new Map(),
+  };
+  expect(matchGuide("打刻修正はどうやって承認しますか？", set)?.id).toBe("approve_corrections");
+  expect(matchGuide("日報のリマインドを送りたい", set)?.id).toBe("send_reminder");
+  expect(matchGuide("スタッフを見つけたい", set)?.id).toBe("search_employee");
+  expect(matchGuide("今日の天気は？", set)).toBeUndefined();
+  expect(matchGuide("承認", set)).toBeUndefined(); // too little to go on
 });

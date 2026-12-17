@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { runRulesTurn } from "../src/agent-rules";
 import type { AgentEvent, AttentionItem, AttentionList, Trigger } from "../src/contract";
 import type { ProposalStore } from "../src/proposals";
+import type { GuideSet } from "../src/guides";
+import { GUIDES, M } from "./fixtures";
 
 const gap: AttentionItem = {
   id: "gap:s1", kind: "shift_gap", priority: "high", title: "12/16 早番に欠員 1名", facts: "伊藤さんから欠勤連絡",
@@ -22,10 +24,11 @@ const tc: AttentionItem = {
 };
 const rep: AttentionItem = { id: "rep:e1", kind: "reports", priority: "low", title: "日報未提出 1名", facts: "鈴木さん", suggested_actions: [{ action: "send_report_reminders", label: "リマインドを送る", params: { employee_ids: ["e1"] } }], page: "reports" };
 
-async function run(trigger: Trigger, items: AttentionItem[], store: ProposalStore, reason: "no_ai" | "budget" | "error" = "no_ai") {
+async function run(trigger: Trigger, items: AttentionItem[], store: ProposalStore, reason: "no_ai" | "budget" | "error" = "no_ai", guides?: () => Promise<GuideSet>) {
+  const loader = guides && (async () => ({ set: await guides(), manifest: M }));
   const events: AgentEvent[] = [];
   const list: AttentionList = { items, total: items.length };
-  await runRulesTurn({ trigger, userName: "森", attention: async () => list, store, emit: (e) => events.push(e), reason, helpUrl: "https://help.test", typingMs: 0 });
+  await runRulesTurn({ trigger, userName: "森", attention: async () => list, store, emit: (e) => events.push(e), reason, helpUrl: "https://help.test", typingMs: 0, guides: loader });
   const text = events.filter((e) => e.type === "text").map((e: any) => e.text).join("");
   const cards = events.filter((e) => e.type === "proposals").flatMap((e: any) => e.proposals);
   return { events, text, cards };
@@ -126,4 +129,33 @@ it("sends no empty proposals event when every new card is a duplicate", async ()
   store.proposals.get("p1")!.status = "dismissed"; // closed during this login (store.logins unchanged)
   const again = await run({ kind: "login", page: "dashboard" }, [tc], store);
   expect(again.events.filter((e) => e.type === "proposals")).toEqual([]);
+});
+
+const withReminder: GuideSet = {
+  guides: [...GUIDES.guides, { ...GUIDES.guides[1], id: "send_reminder", title: "日報のリマインドを送る", phrases: [], related_action: "send_report_reminders" }],
+  targets: GUIDES.targets,
+};
+
+it("a question that fits a guide starts it, with or without the budget", async () => {
+  for (const reason of ["no_ai", "budget", "error"] as const) {
+    const r = await run({ kind: "user_message", text: "打刻修正はどうやって承認しますか？" }, [], newStore(), reason, async () => GUIDES);
+    expect(r.text).toBe("一緒にやりましょう。「打刻修正を承認する」をご案内します。");
+    expect(r.events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "approve_corrections", title: "打刻修正を承認する" } });
+  }
+});
+
+it("a question that fits no guide gets the usual answer", async () => {
+  const r = await run({ kind: "user_message", text: "有給は？" }, [], newStore(), "no_ai", async () => GUIDES);
+  expect(r.text).toContain("いまはAIに接続していないため");
+  expect(r.events.some((e) => e.type === "guide")).toBe(false);
+});
+
+it("login cards get 「自分で操作する」 when a guide covers their action", async () => {
+  const r = await run({ kind: "login", page: "dashboard" }, [rep], newStore(), "no_ai", async () => withReminder);
+  expect(r.cards[0].options.map((o: any) => [o.label, o.action])).toEqual([["リマインドを送る", "send_report_reminders"], ["画面を開く", "open_page"], ["自分で操作する", "guide"]]);
+});
+
+it("guides that cannot be read leave the turn as it was", async () => {
+  const r = await run({ kind: "login", page: "dashboard" }, [rep], newStore(), "no_ai", async () => { throw new Error("db down"); });
+  expect(r.cards[0].options).toHaveLength(2);
 });

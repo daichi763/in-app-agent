@@ -132,6 +132,38 @@ export function findPlaces(query: string, set: GuideSet, m: Manifest): { target_
     .map((x) => x.place);
 }
 
+/** Two-character pieces of each run of kanji, katakana or letters and digits (a one-character run counts as itself). */
+function grams(text: string): Set<string> {
+  const out = new Set<string>();
+  const runs = text.normalize("NFKC").toLowerCase().match(/[\p{Script=Han}\p{Script=Katakana}ー々a-z0-9]+/gu) ?? [];
+  for (const r of runs) {
+    const chars = [...r];
+    if (chars.length === 1) out.add(chars[0]);
+    for (let i = 0; i + 1 < chars.length; i++) out.add(chars[i] + chars[i + 1]);
+  }
+  return out;
+}
+
+/**
+ * The guide whose title or a phrase is (almost) all in the question, for turns without the AI.
+ * Only used when the AI is not reachable: a question in hiragana or very different words may not match.
+ */
+export function matchGuide(text: string, set: GuideSet): Guide | undefined {
+  const q = grams(text);
+  let best: { g: Guide; score: number } | undefined;
+  for (const g of [...set.guides].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    for (const phrase of [g.title, ...g.phrases]) {
+      const p = grams(phrase);
+      if (p.size < 2) continue;
+      let hit = 0;
+      for (const x of p) if (q.has(x)) hit++;
+      const score = hit / p.size;
+      if (score >= 0.8 && (!best || score > best.score)) best = { g, score };
+    }
+  }
+  return best?.g;
+}
+
 export function guideForAction(set: GuideSet, action: string): Guide | undefined {
   return set.guides.find((g) => g.related_action === action);
 }

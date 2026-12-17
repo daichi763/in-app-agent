@@ -8,6 +8,7 @@ import { signPassport } from "../src/auth";
 import type { AgentEvent, AttentionItem, Manifest } from "../src/contract";
 import worker from "../src/index";
 import { roomName } from "../src/session";
+import { forgetManifest } from "../src/apps";
 import { M } from "./fixtures";
 
 const SECRET = "test-shiftnote-secret";
@@ -360,4 +361,38 @@ it("a dismissed item stays away until the next login, and the login count is sav
   });
   const again = await login(tok);
   expect(again.find((e) => e.type === "proposals")).toMatchObject({ proposals: [{ title: "日報未提出 1名" }] });
+});
+
+async function seedReminderGuide(version: string) {
+  await env.DB.prepare("INSERT OR REPLACE INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', 'reports.remind', 'reports', 'リマインドボタン', '', 'scope', '{\"role\":\"button\",\"name\":\"リマインド\"}')").run();
+  await env.DB.prepare(
+    `INSERT OR REPLACE INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, verified_version, status_at, updated_at)
+     VALUES ('shiftnote', 'send_reminder', '日報のリマインドを送る', '[]', ?, '["reports"]', 'send_report_reminders', 'approved', ?, 0, 0)`,
+  ).bind(JSON.stringify([{ page: "reports", target: "reports.remind", say: "未提出の人の行の［リマインド］を押します", advance: "click" }]), version).run();
+}
+
+it("the guide option starts the guide without calling the app and keeps the card", async () => {
+  await seedReminderGuide(manifest.version);
+  const tok = await passport();
+  await login(tok);
+  const card = (await state(tok)).openProposals[0];
+  expect(card.options.at(-1)).toEqual({ id: "p1o3", label: "自分で操作する", action: "guide" });
+  const before = (await env.DB.prepare("SELECT COUNT(*) AS n FROM proposal_log WHERE tenant_id = ?").bind(tenant).first<any>()).n;
+  const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o3" }, tok)).json<any>();
+  expect(r).toMatchObject({ ok: true, kind: "guide", open: true, guide: { id: "send_reminder", steps: [{ say: "未提出の人の行の［リマインド］を押します" }] } });
+  expect(actionCalls).toEqual([]);
+  expect((await state(tok)).openProposals).toHaveLength(1);
+  expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM proposal_log WHERE tenant_id = ?").bind(tenant).first<any>()).n).toBe(before);
+});
+
+it("guide option after a version change says it cannot be used now", async () => {
+  await seedReminderGuide(manifest.version);
+  const tok = await passport();
+  await login(tok);
+  manifest = { ...manifest, version: `${manifest.version}-new` };
+  forgetManifest("shiftnote");
+  const r = await (await post("/v1/choose", { proposalId: "p1", optionId: "p1o3" }, tok)).json<any>();
+  expect(r).toMatchObject({ ok: false, kind: "guide", message: "この案内は今は使えません。", open: true });
+  expect(r.guide).toBeUndefined();
+  expect((await state(tok)).openProposals).toHaveLength(1);
 });

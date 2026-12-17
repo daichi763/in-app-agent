@@ -136,3 +136,18 @@ it("a user's own request may bring back a card closed in this login (allowClosed
   expect(registerProposals(store, [base], 3, { allowClosed: true }).cards).toHaveLength(1);
   expect(registerProposals(store, [base], 4, { allowClosed: true }).cards).toEqual([]);
 });
+
+it("adds 「自分で操作する」 when a guide covers one of the actions and there is room", () => {
+  const store: ProposalStore = { seq: 0, proposals: new Map() };
+  const guideFor = (a: string) => (a === "send_report_reminders" ? "send_reminder" : undefined);
+  const { cards: [c] } = registerProposals(store, okList, 1, { guideFor }); // 2 options
+  expect(c.options.at(-1)).toEqual({ id: "p1o3", label: "自分で操作する", action: "guide" });
+  expect(store.proposals.get("p1")!.options.at(-1)!.guide).toBe("send_reminder");
+  const full = registerProposals(store, [{ ...okList[0], title: "三択", options: [...okList[0].options, { label: "見送る", action: "dismiss" }] }], 2, { guideFor });
+  expect(full.cards[0].options).toHaveLength(3); // no room
+  const none = registerProposals(store, [{ ...okList[0], title: "手順なし" }], 3, { guideFor: () => undefined });
+  expect(none.cards[0].options.map((x) => x.action)).toEqual(["send_report_reminders", "open_page"]);
+  // open_page and dismiss never look for a guide
+  const nav = registerProposals(store, [{ title: "画面だけ", summary: "s", priority: "low", options: [{ label: "開く", action: "open_page", page: "reports" }] }], 4, { guideFor: () => "x" });
+  expect(nav.cards[0].options).toHaveLength(1);
+});

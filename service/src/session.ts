@@ -6,7 +6,7 @@ import { runLiveWithFallback } from "./agent-live";
 import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
 import { budgetStatus } from "./budget";
-import { loadGuideSet } from "./guides";
+import { loadGuideSet, toClientGuide, type ClientGuide } from "./guides";
 import type { AgentEvent, Env, Passport, Proposal, Trigger, View } from "./contract";
 import { loadAiSettings } from "./ai-settings";
 import { anthropicDriver, openaiClient, openaiDriver } from "./drivers";
@@ -119,8 +119,12 @@ export class MimoSession extends DurableObject<Env> {
     const { passport, token, app } = caller;
     const client = new AppClient(app, token);
     const typingMs = this.env.TYPING_MS === undefined ? undefined : Number(this.env.TYPING_MS);
+    const guides = async () => {
+      const manifest = await cachedManifest(this.env, client, passport);
+      return { set: await loadGuideSet(this.env, passport.app_id, manifest), manifest };
+    };
     const rules = (reason: "no_ai" | "error") =>
-      runRulesTurn({ trigger, userName: passport.name, attention: () => client.attention(), store: this.room.store, emit, reason, typingMs });
+      runRulesTurn({ trigger, userName: passport.name, attention: () => client.attention(), store: this.room.store, emit, reason, typingMs, guides });
     // The admin screen picks the provider; without that provider's key, the rules answer.
     const ai = await loadAiSettings(this.env);
     const key = ai.provider === "openai" ? this.env.OPENAI_API_KEY : this.env.ANTHROPIC_API_KEY;
@@ -140,7 +144,7 @@ export class MimoSession extends DurableObject<Env> {
     if (!p || !o) return json({ ok: false, message: "この提案は見つかりませんでした。" }, 404);
     if (p.status !== "open" || this.inFlight.has(p.id)) return json({ ok: false, message: "この提案はすでに処理済みです。" }, 409);
 
-    const reply = (r: { ok: boolean; message?: string; kind: "executed" | "navigate"; page?: string }) =>
+    const reply = (r: { ok: boolean; message?: string; kind: "executed" | "navigate" | "guide"; page?: string; guide?: ClientGuide }) =>
       json({
         ...r,
         proposalTitle: p.title,
@@ -150,6 +154,21 @@ export class MimoSession extends DurableObject<Env> {
         open: p.status === "open",
       });
     if (o.action === "open_page") return reply({ ok: true, kind: "navigate", page: o.page });
+    // 「自分で操作する」: starts the guide in the widget. No app call, no log, the card stays.
+    if (o.action === "guide") {
+      let guide: ClientGuide | undefined;
+      try {
+        // Read the manifest now: after an app update the guide may no longer fit its screens.
+        const manifest = await cachedManifest(this.env, new AppClient(caller.app, caller.token), caller.passport, { fresh: true });
+        const set = await loadGuideSet(this.env, caller.passport.app_id, manifest);
+        const g = set.guides.find((x) => x.id === o.guide);
+        if (g) guide = toClientGuide(g, set, manifest);
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        console.error("[choose] guide", e.status, e.message);
+      }
+      return guide ? reply({ ok: true, kind: "guide", guide }) : reply({ ok: false, kind: "guide", message: "この案内は今は使えません。" });
+    }
 
     this.inFlight.add(p.id);
     try {
