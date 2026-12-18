@@ -44,6 +44,7 @@ it("records usage and returns its cost", async () => {
   expect(yen).toBeCloseTo(1.95, 5);
   const row = await env.DB.prepare("SELECT * FROM usage_ledger WHERE tenant_id='rec'").first<any>();
   expect(row).toMatchObject({ trigger: "login", model: "claude-sonnet-5-5", input_tokens: 1000, cache_write_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 });
+  expect(row.credits).toBeCloseTo(3.9, 5);
 });
 
 it("blocks at the cap and alerts once per level", async () => {

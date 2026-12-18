@@ -1,5 +1,6 @@
 // Cost of each model call, the usage ledger and the monthly per-tenant cap.
 import type { Env } from "./contract";
+import { serviceSettings } from "./credits";
 import { modelInfo, type Rates } from "./models";
 
 export type Usage = {
@@ -47,11 +48,13 @@ export async function recordUsage(
 ): Promise<number> {
   const u = row.usage;
   const yen = costYen(row.model, u, Number(env.FX_JPY_PER_USD) || 150);
+  // Credits at the service's multiplier of this moment: a later change does not reprice past calls.
+  const credits = yen * (await serviceSettings(env, row.app_id)).multiplier;
   await env.DB.prepare(
-    `INSERT INTO usage_ledger (at, app_id, tenant_id, user_id, trigger, model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost_yen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO usage_ledger (at, app_id, tenant_id, user_id, trigger, model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost_yen, credits)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(row.at, row.app_id, row.tenant_id, row.user_id, row.trigger, row.model, u.input_tokens, u.cache_creation_input_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.output_tokens, yen)
+    .bind(row.at, row.app_id, row.tenant_id, row.user_id, row.trigger, row.model, u.input_tokens, u.cache_creation_input_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.output_tokens, yen, credits)
     .run();
   return yen;
 }
