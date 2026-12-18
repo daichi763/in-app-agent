@@ -64,9 +64,11 @@ async function detail(env: Env, app: string, tenant: string, now: number) {
       .bind(app, tenant, start, end)
       .all<Record<string, string | number>>();
   const [byTrigger, byUser] = await Promise.all([group("trigger"), group("user_id")]);
+  const own = (await env.DB.prepare("SELECT allowance, cap, cap_max FROM accounts WHERE app_id = ? AND tenant_id = ?").bind(app, tenant).first<{ allowance: number | null; cap: number | null; cap_max: number | null }>())!;
   const r1 = (rows: Record<string, string | number>[]) => rows.map((x) => ({ ...x, credits: round1(Number(x.credits)) }));
   return {
     account: rounded(account),
+    own: { allowance: own.allowance, cap: own.cap, cap_max: own.cap_max },
     history: { months: history.months.map((m) => ({ ...m, used: round1(m.used), from_purchase: round1(m.from_purchase) })), entries: history.entries },
     usage: { by_trigger: r1(byTrigger.results), by_user: r1(byUser.results) },
   };

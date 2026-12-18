@@ -357,3 +357,9 @@ it("month summary separates real cost, credits and learning cost", async () => {
   const r = await admin("GET", "/v1/admin/credit-months");
   expect(r.body.months.find((m: any) => m.app_id === "acc-g")).toEqual({ app_id: "acc-g", cost_yen: 10, credits_used: 20, credits_purchased: 300, credits_refunded: 100, credits_granted: 50, learn_cost_yen: 7 });
 });
+
+it("the account detail also gives the company's own values (null = the service's)", async () => {
+  await admin("PATCH", "/v1/admin/accounts/acc-own/one", { allowance: 3000 });
+  const r = await admin("GET", "/v1/admin/accounts/acc-own/one");
+  expect(r.body.own).toEqual({ allowance: 3000, cap: null, cap_max: null });
+});

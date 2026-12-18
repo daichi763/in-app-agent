@@ -92,7 +92,7 @@ async function main() {
   const row = () => admin.locator("#accounts-list tbody tr", { hasText: "テスト商事" });
   try {
     await check("サービスから会社名と購入 300 を送れる", async () => {
-      await asService("PATCH", `/v1/accounts/${TENANT}`, { name: "テスト商事" });
+      await asService("PATCH", `/v1/accounts/${TENANT}`, { name: "テスト商事", allowance: 3000 });
       const r = await asService("POST", `/v1/accounts/${TENANT}/credits`, { kind: "purchase", credits: 300, ref_id: "pi_e2e_1" });
       expect(r.account.purchased === 300, `購入残高: ${r.account.purchased}`);
     });
@@ -122,6 +122,16 @@ async function main() {
       await admin.locator("#account-limits button[type=submit]").click();
       await admin.locator("#message.error", { hasText: "上限は天井（20000）以下にしてください。" }).waitFor({ timeout: 5000 });
     });
+    await check("天井だけ変えても、会社ごとの込み分（3000）は残る", async () => {
+      await admin.locator("#account-limits [name=cap]").fill(""); // 前の確認で入れた 30000 を戻す
+      const shown = await admin.locator("#account-limits [name=allowance]").inputValue();
+      expect(shown === "3000", `込み分の欄: ${shown}`);
+      await admin.locator("#account-limits [name=cap_max]").fill("25000");
+      await admin.locator("#account-limits button[type=submit]").click();
+      await admin.locator("#message", { hasText: "保存しました" }).waitFor({ timeout: 5000 });
+      const r = await asService("GET", `/v1/accounts/${TENANT}`);
+      expect(r.allowance === 3000, `込み分: ${r.allowance}`);
+    });
   } catch (e) {
     if (process.env.E2E_SHOT) await admin.screenshot({ path: process.env.E2E_SHOT, fullPage: true }).catch(() => {});
     if (process.env.E2E_LOG) fs.writeFileSync(process.env.E2E_LOG, procs.map(({ name, log }) => `--- ${name}\n${log.join("")}`).join("\n"));
@@ -130,7 +140,7 @@ async function main() {
     stopAll();
   }
   const failed = results.filter(([ok]) => !ok).length;
-  const total = 4;
+  const total = 5;
   console.log(`\n${results.length - failed}/${total} 通過`);
   process.exit(failed || results.length < total ? 1 : 0);
 }

@@ -20,8 +20,9 @@ it("migrations applied", async () => {
   expect(t.results.map((x: any) => x.name)).toEqual(
     expect.arrayContaining(["apps", "usage_ledger", "proposal_log", "credit_settings", "accounts", "account_months", "credit_entries", "credit_alerts"]),
   );
-  expect(t.results.map((x: any) => x.name)).not.toEqual(expect.arrayContaining(["tenant_budgets"]));
-  expect(t.results.map((x: any) => x.name)).not.toEqual(expect.arrayContaining(["budget_alerts"]));
+  // The old yen budget tables stay for one release: the running version still reads them while the new one is deployed,
+  // and a rollback stays possible. They are dropped later (later/drop_budgets.sql).
+  expect(t.results.map((x: any) => x.name)).toEqual(expect.arrayContaining(["tenant_budgets", "budget_alerts"]));
 });
 
 const miss = async (body: unknown, token?: string) =>

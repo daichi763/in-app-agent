@@ -437,8 +437,9 @@
     rows("#account-entries tbody", account.history.entries, (e) => tr(new Date(e.at).toLocaleString("ja-JP"), KIND[e.kind] || e.kind, num(e.credits), e.ref_id, e.note || (e.refund_of ? `元の購入：${e.refund_of}` : "")), "記録はまだありません");
     const f = $("#account-limits");
     f.elements.name.value = a.name || "";
-    for (const k of ["allowance", "cap", "cap_max"]) {
-      f.elements[k].value = "";
+    // 会社ごとの値があれば欄に入れる。空の欄はサービスの値（いまの値を薄く表示）。
+    for (const k of LIMIT_KEYS) {
+      f.elements[k].value = account.own[k] ?? "";
       f.elements[k].placeholder = num(a[k]);
     }
   }
@@ -462,6 +463,7 @@
     });
   }
   const intOrNull = (v) => (v.trim() === "" ? null : Number(v));
+  const LIMIT_KEYS = ["allowance", "cap", "cap_max"];
 
   onSubmit("#account-grant", async (f) => {
     await api("POST", { kind: f.kind.value, credits: Number(f.credits.value), note: f.note.value, ref_id: grantRef }, `/v1/admin/accounts/${enc(account.app)}/${enc(account.tenant)}/credits`);
@@ -470,7 +472,12 @@
     return "記録しました。";
   });
   onSubmit("#account-limits", async (f) => {
-    const body = { name: f.name.value.trim() || null, allowance: intOrNull(f.allowance.value), cap: intOrNull(f.cap.value), cap_max: intOrNull(f.cap_max.value) };
+    // 変えた欄だけ送る（ほかの会社ごとの値を消さないため）。
+    const body = {};
+    const name = f.name.value.trim() || null;
+    if (name !== (account.account.name || null)) body.name = name;
+    for (const k of LIMIT_KEYS) if (intOrNull(f[k].value) !== account.own[k]) body[k] = intOrNull(f[k].value);
+    if (!Object.keys(body).length) return "変更はありません。";
     await api("PATCH", body, `/v1/admin/accounts/${enc(account.app)}/${enc(account.tenant)}`);
     return "保存しました。";
   });

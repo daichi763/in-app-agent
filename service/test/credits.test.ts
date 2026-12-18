@@ -176,3 +176,14 @@ it("on purchased credits after the allowance, then the cap", async () => {
   await use("e11", 1000);
   expect(await claimCreditAlert(env, await accountStatus(env, "shiftnote", "e11", DEC), DEC)).toBe("cap_100");
 });
+
+it("the cap never goes over the ceiling, also after the service settings change", async () => {
+  await saveServiceSettings(env, "clamp", { allowance: 1000, cap: 2000, cap_max: 20000, multiplier: 2 }, DEC);
+  expect(await updateAccount(env, "clamp", "own-cap", { cap: 15000 }, DEC)).toMatchObject({ cap: 15000 });
+  expect(await updateAccount(env, "clamp", "own-ceiling", { cap_max: 3000 }, DEC)).toMatchObject({ cap: 2000, cap_max: 3000 });
+  await saveServiceSettings(env, "clamp", { allowance: 1000, cap: 6000, cap_max: 10000, multiplier: 2 }, DEC);
+  expect(await accountStatus(env, "clamp", "own-cap", DEC)).toMatchObject({ cap: 10000, cap_max: 10000 });
+  expect(await accountStatus(env, "clamp", "own-ceiling", DEC)).toMatchObject({ cap: 3000, cap_max: 3000 });
+  const list = await listAccounts(env, "clamp", DEC);
+  expect(list.map((s) => [s.tenant_id, s.cap])).toEqual([["own-cap", 10000], ["own-ceiling", 3000]]);
+});

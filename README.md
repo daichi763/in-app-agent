@@ -93,7 +93,11 @@ AI の費用は、アカウント（サービス × 会社）ごとのクレジ�
 - 一度も保存していないときは、`service/wrangler.jsonc` の `MODEL_ROUTES` を使います。
 - 設定は D1 の `ai_settings` に入ります。本番では、反映の前に `npx wrangler d1 migrations apply DB --remote` で表を作ってください（手元の `npm run dev` は自動で作ります）。
 - 画面の案内の表（`guide_targets`・`guides`・`guide_misses`、`migrations/0003_guides.sql`）も、同じ `npx wrangler d1 migrations apply DB --remote` で入ります。本番の D1 を変えるので、反映するかどうかを確かめてから流してください。
-- クレジットの表（`credit_settings`・`accounts`・`account_months`・`credit_entries`・`credit_alerts`、`migrations/0005_credits.sql`・`0006_drop_budgets.sql`）も同じ方法で入ります。`0005` は今の会社ごとの円の上限を、2倍して込み分へ移します。`0006` は古い表（`tenant_budgets`・`budget_alerts`）を消します。
+- クレジットの表（`credit_settings`・`accounts`・`account_months`・`credit_entries`・`credit_alerts`、`migrations/0005_credits.sql`）も同じ方法で入ります。`0005` は表を足すだけで、今の会社ごとの円の上限を、2倍して込み分へ移します。古い表（`tenant_budgets`・`budget_alerts`）は1回分の公開のあいだ残し、新しい版がしばらく動いてから `service/later/drop_budgets.sql` で消します（それまでは前の版に戻せます）。本番に入れる順番：
+  1. 移す前に、会社ごとの円の上限が何件あるかと、2500円を超える会社を確かめる（込み分が上限の初期値 5000 を超え、早く止まるため）：`npx wrangler d1 execute DB --remote --command "SELECT app_id, tenant_id, budget_yen FROM tenant_budgets ORDER BY budget_yen DESC"`
+  2. `npx wrangler d1 migrations apply DB --remote`（前の版はこのあとも動きます）
+  3. `npx wrangler deploy`
+  4. 2と3のあいだに前の版が書いた利用の記録にクレジットを入れる：`npx wrangler d1 execute DB --remote --command "UPDATE usage_ledger SET credits = cost_yen * 2 WHERE credits = 0 AND cost_yen > 0"`
 - 「アカウント」の欄では、全サービスの会社の一覧（今月の使用・込み分・購入残高・上限・最後に使った日・状態。止まっている・上限に近い会社が上）、月のまとめ（実費・使用・購入・返金・付与・学習の実費）、サービスの設定（込み分・上限・天井・倍率）を見て直せます。会社を開くと、12か月の締め・記録・今月の場面と利用者ごとの使い方を見て、理由を書いて付与・調整したり、その会社だけの込み分・上限・天井を決めたりできます。
 - 「画面の案内」の欄では、アプリごとの手順の一覧（状態・確かめた版・最近見つからなかった回数）を見て、題名・言い換え・吹き出しの一言を直し、「使う」「使わない」を切り替えられます。アプリの版が変わった手順は「使用中（版が変わったため停止中）」と出て、利用者には出ません。
 

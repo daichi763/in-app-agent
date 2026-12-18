@@ -106,6 +106,7 @@ export function build(x: {
   const from_allowance = Math.min(x.used, x.allowance);
   const from_purchase = Math.max(0, x.used - x.allowance);
   const purchased = x.entries - x.closedFromPurchase - from_purchase;
+  const cap = Math.min(x.cap, x.cap_max); // a company's own cap stays under a ceiling lowered later, and the other way round
   return {
     app_id: x.app_id,
     tenant_id: x.tenant_id,
@@ -116,9 +117,9 @@ export function build(x: {
     from_allowance,
     from_purchase,
     purchased,
-    cap: x.cap,
+    cap,
     cap_max: x.cap_max,
-    state: stateOf({ used: x.used, allowance: x.allowance, purchased, cap: x.cap }),
+    state: stateOf({ used: x.used, allowance: x.allowance, purchased, cap }),
   };
 }
 
