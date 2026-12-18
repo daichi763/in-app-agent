@@ -196,7 +196,8 @@
   let mode = "home"; // home | active | guide
   let busy = false;
   let queue = []; // 未処理の提案カード
-  let batch = { total: 0, done: 0 };
+  let viewing = null; // 見ているカードの id（位置ではなく id で持つ：届いた・消えたで位置がずれても見失わない）
+  let cardBusy = false; // カードのボタンで通信している間は、切り替えない
   let snoozedUntil = 0;
   let closeTimer = null;
   let leaving = false; // 「後で」を押してから隅に戻るまでの間
@@ -470,18 +471,62 @@
     ui.badge.classList.toggle("show", mode === "home" && queue.length > 0);
   }
 
-  function renderProgress() {
-    ui.progress.textContent = queue.length && batch.total > 1 ? `${Math.min(batch.done + 1, batch.total)} / ${batch.total}` : "";
+  // 見ているカード。見当たらなければ先頭にそろえる。
+  function current() {
+    let p = queue.find((q) => q.id === viewing);
+    if (!p) {
+      p = queue[0];
+      viewing = p?.id ?? null;
+    }
+    return p;
+  }
+  // 片付いたカードを外す。見ていたカードなら、同じ位置（右隣）、なければ左隣を見る。
+  function drop(id) {
+    const i = queue.findIndex((q) => q.id === id);
+    if (i < 0) return;
+    queue.splice(i, 1);
+    if (viewing === id) viewing = (queue[i] ?? queue[i - 1])?.id ?? null;
+  }
+  const canMove = () => mode === "active" && !cardBusy && !leaving;
+  // 左右へ1枚。端・処理中・パネルが開いていないときは動かない。
+  function move(step) {
+    if (!canMove()) return false;
+    const i = queue.indexOf(current());
+    const to = queue[i + step];
+    if (!to) return false;
+    viewing = to.id;
+    renderCard({ from: step > 0 ? "right" : "left" });
+    return true;
+  }
+  // 数字・‹ ›・点を、カードを描き直さずに合わせる
+  const MAX_DOTS = 10;
+  function renderNav() {
+    const n = queue.length;
+    const i = n ? queue.indexOf(current()) : -1;
+    ui.progress.textContent = n > 1 ? `${i + 1} / ${n}` : "";
+    ui.prev.hidden = ui.next.hidden = n <= 1;
+    ui.prev.disabled = !canMove() || i <= 0;
+    ui.next.disabled = !canMove() || i >= n - 1;
+    ui.dots.replaceChildren(
+      ...(n > 1 && n <= MAX_DOTS
+        ? queue.map((_, k) => {
+            const d = document.createElement("span");
+            d.className = k === i ? "agent-dot on" : "agent-dot";
+            return d;
+          })
+        : []),
+    );
   }
 
-  function renderCard() {
+  // from: 利用者が切り替えたときの向き（すべり込み）。ひとりでに出たとき（開いた・片付いた）だけミモが指さす。
+  function renderCard({ from } = {}) {
     ui.cardSlot.innerHTML = "";
-    renderProgress();
+    const p = current();
+    renderNav();
     updateBadge();
-    const p = queue[0];
     if (!p) return;
     const card = document.createElement("div");
-    card.className = "agent-card";
+    card.className = from ? `agent-card from-${from}` : "agent-card";
     card.dataset.priority = p.priority;
     const title = document.createElement("div");
     title.className = "agent-card-title";
@@ -516,7 +561,7 @@
       aside.append(b);
     }
     card.append(title, summary, ...details, opts, aside);
-    if (mode === "active" && pointedAt !== p.id) {
+    if (!from && mode === "active" && pointedAt !== p.id) {
       pointedAt = p.id;
       mascot.once("point", { wait: true });
     }
@@ -535,15 +580,14 @@
     }
   }
 
-  // 急ぐものから並べる。いま画面に出ているカードは、押し間違いを防ぐため差し替えない。
+  // 急ぐものから並べる。見ているカードは、押し間違いを防ぐため差し替えない（並びの中の位置は変わることがある）。
+  // keepViewing が false（パネルを開いていない）なら、次に開いたときは急ぐものから見せる。
   const RANK = { high: 0, normal: 1, low: 2 };
-  function enqueue(cards, keepCurrent) {
+  function enqueue(cards, keepViewing) {
     const known = new Set(queue.map((q) => q.id));
     const fresh = cards.filter((c) => !known.has(c.id));
-    const showing = keepCurrent && queue.length ? queue.slice(0, 1) : [];
-    const rest = [...queue.slice(showing.length), ...fresh];
-    rest.sort((a, b) => (RANK[a.priority] ?? 1) - (RANK[b.priority] ?? 1)); // 安定ソートなので同じ急ぎ度は届いた順
-    queue = [...showing, ...rest];
+    queue = [...queue, ...fresh].sort((a, b) => (RANK[a.priority] ?? 1) - (RANK[b.priority] ?? 1)); // 安定ソートなので同じ急ぎ度は届いた順
+    if (!keepViewing) viewing = null;
     return fresh.length;
   }
 
@@ -552,7 +596,13 @@
     // 処理中は「後で」「断る」も押せないようにする（カードのボタンすべて）
     const buttons = (opts.closest(".agent-card") ?? opts).querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
-    const enable = () => buttons.forEach((b) => (b.disabled = false));
+    cardBusy = true;
+    renderNav();
+    const enable = () => {
+      buttons.forEach((b) => (b.disabled = false));
+      cardBusy = false;
+      renderNav();
+    };
     let res;
     try {
       const r = await api("/v1/choose", { proposalId: p.id, optionId: o.id });
@@ -560,7 +610,8 @@
       if (r.status === 404 || r.status === 409) {
         // もう処理済み（別のタブなど）。カードを下げる。
         addMsg(res.message ?? "この提案はすでに処理済みです。", "notice");
-        queue = queue.filter((q) => q.id !== p.id);
+        cardBusy = false;
+        drop(p.id);
         renderCard();
         return;
       }
@@ -592,8 +643,8 @@
       return;
     }
     if (res.ok) mascot.once("success");
-    queue = queue.filter((q) => q.id !== p.id);
-    batch.done++;
+    cardBusy = false;
+    drop(p.id);
     renderCard();
     signal("mimo:state-changed");
     turn({ kind: "action_result", proposalTitle: res.proposalTitle, optionLabel: res.optionLabel, result: res.message, ok: res.ok });
@@ -603,13 +654,16 @@
   async function setAside(p, how, card) {
     const buttons = card.querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
+    cardBusy = true;
+    renderNav();
     let res;
     try {
       const r = await api("/v1/defer", { proposalId: p.id, how });
       res = await r.json();
       if (r.status === 404 || r.status === 409) {
         addMsg(res.message ?? "この提案はすでに処理済みです。", "notice");
-        queue = queue.filter((q) => q.id !== p.id);
+        cardBusy = false;
+        drop(p.id);
         renderCard();
         return;
       }
@@ -617,11 +671,13 @@
     } catch {
       addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
       buttons.forEach((b) => (b.disabled = false));
+      cardBusy = false;
+      renderNav();
       return;
     }
     addMsg(res.message);
-    queue = queue.filter((q) => q.id !== p.id);
-    batch.done++;
+    cardBusy = false;
+    drop(p.id);
     renderCard();
     scheduleWake(res.wakeIn);
     if (mode === "active" && !queue.length && !busy) scheduleClose(3500);
@@ -660,8 +716,7 @@
     const known = new Set(queue.map((q) => q.id));
     const back = (s.openProposals ?? []).filter((c) => !known.has(c.id));
     if (back.length) {
-      if (!queue.length) batch = { total: 0, done: 0 };
-      batch.total += enqueue(back, mode === "active");
+      enqueue(back, mode === "active");
       // 「後回しにしていた」と言うのは、サービスが「後で」から戻ったと印を付けたカードだけ
       const woke = new Set(s.woke ?? []);
       const announced = back.filter((c) => woke.has(c.id));
@@ -675,7 +730,7 @@
         clearTimeout(closeTimer);
         renderCard();
       }
-      renderProgress();
+      renderNav();
       updateBadge();
     }
     scheduleWake(s.wakeIn);
@@ -775,8 +830,7 @@
           clearOldReplies();
           const wasShowing = mode === "active";
           await ensureOpen();
-          if (!queue.length) batch = { total: 0, done: 0 };
-          batch.total += enqueue(e.proposals, wasShowing);
+          enqueue(e.proposals, wasShowing);
           if (mode === "home") mascot.once("notify");
           currentMsg = null;
           renderCard();
@@ -1120,6 +1174,8 @@
 
   // ---------- 入力 ----------
   ui.later.addEventListener("click", later);
+  ui.prev.addEventListener("click", () => move(-1));
+  ui.next.addEventListener("click", () => move(1));
   addEventListener("keydown", (e) => {
     if (e.key === "Escape" && mode === "active") later();
     else if (e.key === "Escape" && mode === "guide") endGuide(true);
@@ -1166,7 +1222,6 @@
       if (r.ok) {
         const s = await r.json();
         enqueue(s.openProposals ?? [], false);
-        batch = { total: queue.length, done: 0 };
         updateBadge();
         scheduleWake(s.wakeIn);
       }
@@ -1195,12 +1250,15 @@
       <div class="agent-panel" role="dialog" aria-label="アシスタント">
         <div class="agent-head">
           <span class="agent-name">ミモ</span><span class="agent-mode"></span>
+          <button class="agent-prev" type="button" aria-label="前の提案" hidden>‹</button>
           <span class="agent-progress"></span>
+          <button class="agent-next" type="button" aria-label="次の提案" hidden>›</button>
           <button class="agent-later" type="button">後で</button>
         </div>
         <div class="agent-log" aria-live="polite"></div>
         <button class="agent-newer" type="button" hidden>新しい発言 ↓</button>
         <div class="agent-card-slot"></div>
+        <div class="agent-dots" aria-hidden="true"></div>
         <form class="agent-input">
           <input type="text" placeholder="使い方やデータについて質問する" aria-label="アシスタントへの質問" maxlength="2000" />
           <button type="submit">送信</button>
@@ -1225,7 +1283,7 @@
     const $ = (s) => layer.querySelector(s);
     return {
       layer, panel: $(".agent-panel"), log: $(".agent-log"), newer: $(".agent-newer"), cardSlot: $(".agent-card-slot"),
-      progress: $(".agent-progress"), mode: $(".agent-mode"), later: $(".agent-later"),
+      progress: $(".agent-progress"), prev: $(".agent-prev"), next: $(".agent-next"), dots: $(".agent-dots"), mode: $(".agent-mode"), later: $(".agent-later"),
       form: $(".agent-input"), input: $(".agent-input input"), send: $(".agent-input button"),
       peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"), anim: $(".agent-anim"),
       spot: $(".agent-spot"), guide: $(".agent-guide"), guideSay: $(".agent-guide-say"),

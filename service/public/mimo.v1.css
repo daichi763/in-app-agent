@@ -47,7 +47,15 @@
 .agent-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid #f0f1f3; }
 .agent-name { font-weight: 700; font-size: 13.5px; }
 .agent-mode { font-size: 11px; color: #8a90a0; border: 1px solid #e6e8ec; border-radius: 8px; padding: 1px 6px; }
-.agent-progress { margin-left: auto; font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
+.agent-progress { font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
+.agent-progress:empty { display: none; }
+/* 提案カードの切り替え（数字の両側の ‹ ›） */
+.agent-prev { margin-left: auto; }
+.agent-prev, .agent-next { border: 0; background: none; padding: 0 4px; color: #6b7385; font-size: 16px; line-height: 1; cursor: pointer; }
+.agent-prev:hover:not(:disabled), .agent-next:hover:not(:disabled) { color: #1f2430; }
+.agent-prev:disabled, .agent-next:disabled { opacity: .3; cursor: default; }
+.agent-prev[hidden], .agent-next[hidden] { display: none; }
+.agent-prev[hidden] ~ .agent-later { margin-left: auto; }
 .agent-later { border: 0; background: #f2f4f7; color: #4b5563; border-radius: 8px; padding: 4px 10px; font-size: 12px; }
 .agent-later:hover { background: #e8ebf0; }
 
@@ -72,6 +80,14 @@
 @keyframes agentDot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 
 .agent-card { margin: 6px 14px 4px; border: 1px solid #e6e8ec; border-radius: 12px; padding: 12px 13px; animation: agentCardIn .3s ease; }
+.agent-card.from-right { animation: agentSlideFromRight .22s ease; }
+.agent-card.from-left { animation: agentSlideFromLeft .22s ease; }
+@keyframes agentSlideFromRight { from { opacity: 0; transform: translateX(24px); } }
+@keyframes agentSlideFromLeft { from { opacity: 0; transform: translateX(-24px); } }
+.agent-dots { flex: none; display: flex; justify-content: center; gap: 6px; }
+.agent-dots:not(:empty) { padding: 2px 0 6px; }
+.agent-dot { width: 6px; height: 6px; border-radius: 50%; background: #d5d9e0; }
+.agent-dot.on { background: var(--agent-accent); }
 @keyframes agentCardIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .agent-card-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 7px; }
 .agent-card-title::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #9aa3b5; flex: none; }
@@ -103,6 +119,7 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-char { transition: opacity .3s; }
   .agent-newer { animation: none; }
+  .agent-card, .agent-card.from-right, .agent-card.from-left { animation: none; }
 }
 .agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }
 .agent-card-detail { font-size: 12px; color: #4b5263; background: #f6f7f9; border-radius: 6px; padding: 5px 8px; margin: 6px 0 2px; }
