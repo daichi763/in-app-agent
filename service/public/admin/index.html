@@ -116,6 +116,83 @@
       </div>
     </section>
 
+    <section id="accounts">
+      <h2>アカウント</h2>
+      <p class="hint">サービス × 会社ごとのクレジット（1クレジット = 1円税別）。込み分 → 購入残高の順に使い、月の上限で止まります。</p>
+      <div class="row">
+        <label for="accounts-app">サービス</label>
+        <select id="accounts-app"></select>
+        <label for="accounts-sort">並べ方</label>
+        <select id="accounts-sort">
+          <option value="attention">止まっている・上限に近い順</option>
+          <option value="usage">今月の使用の多い順</option>
+          <option value="tenant">会社 ID の順</option>
+        </select>
+      </div>
+
+      <h3>月のまとめ <span id="credit-month" class="hint"></span></h3>
+      <div class="wide">
+        <table class="nums" id="credit-months">
+          <thead><tr><th>サービス</th><th>実費（円）</th><th>使用</th><th>購入</th><th>返金</th><th>付与</th><th>学習の実費（円）</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <form id="credit-settings" hidden>
+        <h3>サービスの設定 <span id="credit-settings-saved" class="hint"></span></h3>
+        <div class="cols4">
+          <label>込み分（月）<input name="allowance" type="number" min="0" step="1" required></label>
+          <label>上限の初期値（月）<input name="cap" type="number" min="0" step="1" required></label>
+          <label>天井<input name="cap_max" type="number" min="0" step="1" required></label>
+          <label>倍率（実費の何倍）<input name="multiplier" type="number" min="0.1" max="10" step="0.1" required></label>
+        </div>
+        <div class="row"><button type="submit">設定を保存</button></div>
+      </form>
+
+      <h3>会社</h3>
+      <div class="wide">
+        <table class="nums" id="accounts-list">
+          <thead><tr><th>サービス</th><th>会社</th><th>今月の使用</th><th>込み分</th><th>購入残高</th><th>上限</th><th>最後に使った日</th><th>状態</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div id="account-detail" hidden>
+        <h3 id="account-title"></h3>
+        <p id="account-numbers"></p>
+        <h4>この12か月</h4>
+        <table class="nums" id="account-months"><thead><tr><th>月</th><th>込み分</th><th>使用</th><th>購入分から</th><th></th></tr></thead><tbody></tbody></table>
+        <h4>今月の使い方</h4>
+        <div class="cols">
+          <table class="nums" id="account-by-trigger"><thead><tr><th>場面</th><th>回数</th><th>クレジット</th></tr></thead><tbody></tbody></table>
+          <table class="nums" id="account-by-user"><thead><tr><th>利用者 ID</th><th>回数</th><th>クレジット</th></tr></thead><tbody></tbody></table>
+        </div>
+        <h4>クレジットの記録</h4>
+        <table id="account-entries"><thead><tr><th>日時</th><th>種類</th><th>数</th><th>番号</th><th>理由・メモ</th></tr></thead><tbody></tbody></table>
+
+        <form id="account-grant">
+          <h4>付与・調整</h4>
+          <div class="cols3">
+            <label>種類<select name="kind"><option value="grant">付与</option><option value="adjust">調整（マイナスも可）</option></select></label>
+            <label>数<input name="credits" type="number" step="1" required></label>
+            <label>理由<input name="note" type="text" maxlength="200" required></label>
+          </div>
+          <div class="row"><button type="submit">記録する</button></div>
+        </form>
+
+        <form id="account-limits">
+          <h4>この会社だけの値（空欄はサービスの値）</h4>
+          <div class="cols4">
+            <label>会社名<input name="name" type="text" maxlength="100"></label>
+            <label>込み分<input name="allowance" type="number" min="0" step="1"></label>
+            <label>上限<input name="cap" type="number" min="0" step="1"></label>
+            <label>天井<input name="cap_max" type="number" min="0" step="1"></label>
+          </div>
+          <div class="row"><button type="submit">保存</button></div>
+        </form>
+      </div>
+    </section>
+
     <section>
       <h2>今月の利用額</h2>
       <table class="usage">

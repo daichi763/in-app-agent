@@ -51,3 +51,19 @@ select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line
 .shot { position: relative; margin-top: 6px; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .shot img { display: block; width: 100%; height: auto; }
 .guide-box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(15, 20, 35, .25); pointer-events: none; }
+#accounts select, #accounts input[type="number"], #accounts input[type="text"] { padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+#accounts form label, #account-detail label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#accounts form input, #accounts form select { width: 100%; }
+.cols3 { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 12px; }
+.cols4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.wide { overflow-x: auto; }
+.nums, #account-entries { font-size: 13px; }
+.nums td:nth-child(n+2), .nums th:nth-child(n+2) { text-align: right; white-space: nowrap; }
+#accounts-list td:nth-child(2), #accounts-list th:nth-child(2) { text-align: left; }
+#accounts-list td:last-child, #accounts-list th:last-child { text-align: left; }
+#accounts-list button.link { background: none; color: var(--accent); padding: 0; font-weight: 600; text-align: left; }
+.status.ok { color: var(--ok); background: #e7f5ee; }
+.status.on_purchase { color: var(--accent); background: #eaf0ff; }
+.status.stopped_cap, .status.stopped_no_credits { color: #b42318; background: #fdeceb; }
+#account-detail { border-top: 1px solid var(--line); margin-top: 16px; }
+h4 { font-size: 14px; margin: 18px 0 6px; }

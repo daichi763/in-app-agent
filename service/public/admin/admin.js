@@ -360,6 +360,127 @@
   $("#guide-use").addEventListener("click", () => patchGuide({ status: "approved" }, "使うにしました。アプリの版で確かめた手順だけが利用者に出ます。"));
   $("#guide-off").addEventListener("click", () => patchGuide({ status: "disabled" }, "使わないにしました。"));
 
+
+  // ---------- アカウント（クレジット） ----------
+  const STATE = { ok: "利用中", on_purchase: "購入分を利用中", stopped_no_credits: "クレジット切れ", stopped_cap: "上限に到達" };
+  const KIND = { purchase: "購入", refund: "返金", grant: "付与", adjust: "調整" };
+  const num = (n) => (Math.round(n * 10) / 10).toLocaleString("ja-JP");
+  const day = (ms) => (ms ? new Date(ms).toLocaleDateString("ja-JP") : "—");
+  const enc = encodeURIComponent;
+  let accounts = null; // 一覧（apps・accounts）
+  let account = null; // 開いている会社 { app, tenant, account, history, usage }
+  let grantRef = null; // 付与・調整の番号（二度押しで二重に記録しないため。会社を開くたびに新しくする）
+  const tr = (...cells) => {
+    const r = document.createElement("tr");
+    r.append(...cells.map((c) => (c instanceof Node ? c : cell(String(c)))));
+    return r;
+  };
+  const rows = (sel, items, make, empty) => $(sel).replaceChildren(...(items.length ? items.map(make) : [tr(empty)]));
+
+  async function loadAccounts() {
+    const app = $("#accounts-app").value || "";
+    const sort = $("#accounts-sort").value;
+    accounts = await api("GET", undefined, `/v1/admin/accounts?sort=${sort}${app ? `&app=${enc(app)}` : ""}`);
+    const sel = $("#accounts-app");
+    sel.replaceChildren(
+      ...[["", "すべて"], ...accounts.apps.map((a) => [a, a])].map(([v, t]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = t;
+        return o;
+      }),
+    );
+    sel.value = app;
+    rows("#accounts-list tbody", accounts.accounts, (a) => {
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "link";
+      open.textContent = a.name || a.tenant_id;
+      open.addEventListener("click", () => openAccount(a.app_id, a.tenant_id).catch((e) => say(e.message, "error")));
+      const name = document.createElement("td");
+      name.append(open);
+      return tr(a.app_id, name, num(a.used), num(a.allowance), num(a.purchased), num(a.cap), day(a.last_used_at), cell(STATE[a.state] || a.state, `status ${a.state}`));
+    }, "アカウントはまだありません");
+    const m = await api("GET", undefined, "/v1/admin/credit-months");
+    $("#credit-month").textContent = m.month;
+    rows("#credit-months tbody", m.months, (x) => tr(x.app_id, num(x.cost_yen), num(x.credits_used), num(x.credits_purchased), num(x.credits_refunded), num(x.credits_granted), num(x.learn_cost_yen)), "今月の記録はまだありません");
+    const form = $("#credit-settings");
+    form.hidden = !app;
+    if (app) {
+      const s = await api("GET", undefined, `/v1/admin/credit-settings/${enc(app)}`);
+      for (const k of ["allowance", "cap", "cap_max", "multiplier"]) form.elements[k].value = s[k];
+      $("#credit-settings-saved").textContent = s.saved ? "" : "（未保存：初期値を表示しています）";
+    }
+  }
+
+  async function openAccount(app, tenant) {
+    const d = await api("GET", undefined, `/v1/admin/accounts/${enc(app)}/${enc(tenant)}`);
+    account = { app, tenant, ...d };
+    grantRef = crypto.randomUUID();
+    renderAccount();
+  }
+
+  function renderAccount() {
+    const a = account.account;
+    $("#account-detail").hidden = false;
+    $("#account-title").textContent = `${a.name || a.tenant_id}（${a.app_id} / ${a.tenant_id}）`;
+    const st = document.createElement("span");
+    st.className = `status ${a.state}`;
+    st.textContent = STATE[a.state] || a.state;
+    $("#account-numbers").replaceChildren(
+      `${a.month}：使用 ${num(a.used)}（込み分から ${num(a.from_allowance)}・購入分から ${num(a.from_purchase)}）／込み分 ${num(a.allowance)}／購入残高 ${num(a.purchased)}／上限 ${num(a.cap)}（天井 ${num(a.cap_max)}） `,
+      st,
+    );
+    rows("#account-months tbody", account.history.months, (m) => tr(m.month, num(m.allowance), num(m.used), num(m.from_purchase), m.closed ? "締め済み" : "今月"), "—");
+    rows("#account-by-trigger tbody", account.usage.by_trigger, (x) => tr(x.trigger, x.calls, num(x.credits)), "今月の利用はありません");
+    rows("#account-by-user tbody", account.usage.by_user, (x) => tr(x.user_id, x.calls, num(x.credits)), "今月の利用はありません");
+    rows("#account-entries tbody", account.history.entries, (e) => tr(new Date(e.at).toLocaleString("ja-JP"), KIND[e.kind] || e.kind, num(e.credits), e.ref_id, e.note || (e.refund_of ? `元の購入：${e.refund_of}` : "")), "記録はまだありません");
+    const f = $("#account-limits");
+    f.elements.name.value = a.name || "";
+    for (const k of ["allowance", "cap", "cap_max"]) {
+      f.elements[k].value = "";
+      f.elements[k].placeholder = num(a[k]);
+    }
+  }
+
+  /** フォームの送信をまとめる：ボタンを止め、結果を知らせ、一覧と詳細を読み直す。 */
+  function onSubmit(sel, send) {
+    $(sel).addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = $(sel).querySelector("button[type=submit]");
+      btn.disabled = true;
+      try {
+        const done = await send($(sel).elements);
+        await loadAccounts();
+        if (account) await openAccount(account.app, account.tenant);
+        say(done, "ok");
+      } catch (e) {
+        say(e.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+  const intOrNull = (v) => (v.trim() === "" ? null : Number(v));
+
+  onSubmit("#account-grant", async (f) => {
+    await api("POST", { kind: f.kind.value, credits: Number(f.credits.value), note: f.note.value, ref_id: grantRef }, `/v1/admin/accounts/${enc(account.app)}/${enc(account.tenant)}/credits`);
+    f.credits.value = "";
+    f.note.value = "";
+    return "記録しました。";
+  });
+  onSubmit("#account-limits", async (f) => {
+    const body = { name: f.name.value.trim() || null, allowance: intOrNull(f.allowance.value), cap: intOrNull(f.cap.value), cap_max: intOrNull(f.cap_max.value) };
+    await api("PATCH", body, `/v1/admin/accounts/${enc(account.app)}/${enc(account.tenant)}`);
+    return "保存しました。";
+  });
+  onSubmit("#credit-settings", async (f) => {
+    const body = { allowance: Number(f.allowance.value), cap: Number(f.cap.value), cap_max: Number(f.cap_max.value), multiplier: Number(f.multiplier.value) };
+    await api("PUT", body, `/v1/admin/credit-settings/${enc($("#accounts-app").value)}`);
+    return "設定を保存しました。今月の込み分も変わります（会社ごとの値がある会社は除く）。";
+  });
+  for (const id of ["#accounts-app", "#accounts-sort"]) $(id).addEventListener("change", () => loadAccounts().catch((e) => say(e.message, "error")));
+
   async function load() {
     try {
       data = await api("GET");
@@ -367,6 +488,7 @@
       render();
       await loadGuides(guides?.app);
       await loadLearn();
+      await loadAccounts();
     } catch (e) {
       sessionStorage.removeItem(TOKEN_KEY);
       $("#settings").hidden = true;

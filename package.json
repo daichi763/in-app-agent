@@ -7,6 +7,6 @@
     "postinstall": "npm --prefix service install",
     "dev": "node scripts/dev.mjs",
     "test": "npm --prefix service test && npm --prefix service run typecheck && npm --prefix apps/shiftnote-mock test",
-    "e2e": "node e2e/scan.cjs && node e2e/locate.cjs && node e2e/walkthrough.cjs && node e2e/aside.cjs && node e2e/swipe.cjs && node e2e/learn.cjs"
+    "e2e": "node e2e/scan.cjs && node e2e/locate.cjs && node e2e/walkthrough.cjs && node e2e/aside.cjs && node e2e/swipe.cjs && node e2e/accounts.cjs && node e2e/learn.cjs"
   }
 }

@@ -1,5 +1,6 @@
 // The service operator's admin API (/v1/admin/*), used by the page at /admin/.
 // It is on only when ADMIN_TOKEN is set, and every call needs that token.
+import { accountsAdmin } from "./accounts-admin";
 import { loadAiSettings, parseAiSettings, saveAiSettings } from "./ai-settings";
 import { sameBytes } from "./auth";
 import { monthRange } from "./budget";
@@ -50,6 +51,8 @@ export async function handleAdmin(req: Request, env: Env, now: number, deps: Adm
     return d ? json(d) : json({ error: "not_found" }, 404);
   }
   if (url.pathname.startsWith("/v1/admin/learn")) return learnAdmin(req, url, env, now, deps);
+  const accounts = await accountsAdmin(req, url, env, now);
+  if (accounts) return accounts;
   return json({ error: "not_found" }, 404);
 }
 

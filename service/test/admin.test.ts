@@ -263,3 +263,97 @@ it("the guide list shows the note, and the detail the place's box and its page's
   expect(d.steps[0].target.box).toEqual({ x: 1, y: 2, w: 3, h: 4 });
   expect(d.steps[0].shot).toEqual({ page: "reports", width: 1280, height: 900 });
 });
+
+// ---------- accounts (credits) ----------
+
+const admin = async (method: string, path: string, body?: unknown, token: string | null = TOKEN) => {
+  const r = await SELF.fetch(`https://mimo.test${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: r.status, body: (await r.json()) as any };
+};
+/** A model call, as the live turn records it (the account always exists by then). */
+const useCredits = async (app: string, tenant: string, credits: number, extra: { trigger?: string; user?: string; at?: number } = {}) => {
+  await env.DB.prepare("INSERT OR IGNORE INTO accounts (app_id, tenant_id, created_month) VALUES (?, ?, '2000-01')").bind(app, tenant).run();
+  return env.DB.prepare(
+    "INSERT INTO usage_ledger (at, app_id, tenant_id, user_id, trigger, model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost_yen, credits) VALUES (?, ?, ?, ?, ?, 'm', 0, 0, 0, 0, ?, ?)",
+  ).bind(extra.at ?? Date.now(), app, tenant, extra.user ?? "u1", extra.trigger ?? "login", credits / 2, credits).run();
+};
+
+it("account pages need the admin token", async () => {
+  expect((await admin("GET", "/v1/admin/accounts", undefined, null)).status).toBe(401);
+  expect((await admin("GET", "/v1/admin/credit-months", undefined, "wrong")).status).toBe(401);
+});
+
+it("lists accounts across apps, those stopped first", async () => {
+  await useCredits("acc-a", "fine", 10);
+  await useCredits("acc-a", "empty", 1000); // allowance used, nothing bought
+  await useCredits("acc-b", "capped", 10);
+  await admin("PATCH", "/v1/admin/accounts/acc-b/capped", { cap: 5 });
+  const r = await admin("GET", "/v1/admin/accounts");
+  expect(r.status).toBe(200);
+  expect(r.body.apps).toEqual(expect.arrayContaining(["acc-a", "acc-b"]));
+  const mine = r.body.accounts.filter((a: any) => a.app_id.startsWith("acc-"));
+  expect(mine.map((a: any) => [a.tenant_id, a.state])).toEqual([["capped", "stopped_cap"], ["empty", "stopped_no_credits"], ["fine", "ok"]]);
+  expect(mine[2].last_used_at).toEqual(expect.any(Number));
+  const onlyA = await admin("GET", "/v1/admin/accounts?app=acc-a&sort=tenant");
+  expect(onlyA.body.accounts.map((a: any) => a.tenant_id)).toEqual(["empty", "fine"]);
+});
+
+it("shows one account with its history and this month's usage by trigger and user", async () => {
+  await useCredits("acc-c", "one", 3, { trigger: "login", user: "u1" });
+  await useCredits("acc-c", "one", 4, { trigger: "user_message", user: "u1" });
+  await useCredits("acc-c", "one", 5, { trigger: "user_message", user: "u2" });
+  const r = await admin("GET", "/v1/admin/accounts/acc-c/one");
+  expect(r.status).toBe(200);
+  expect(r.body.account).toMatchObject({ app_id: "acc-c", tenant_id: "one", used: 12 });
+  expect(r.body.history.months[0]).toMatchObject({ used: 12, closed: false });
+  expect(r.body.usage.by_trigger).toEqual(expect.arrayContaining([{ trigger: "login", calls: 1, credits: 3 }, { trigger: "user_message", calls: 2, credits: 9 }]));
+  expect(r.body.usage.by_user).toEqual(expect.arrayContaining([{ user_id: "u1", calls: 2, credits: 7 }, { user_id: "u2", calls: 1, credits: 5 }]));
+});
+
+it("grant needs a reason and is redacted", async () => {
+  expect(await admin("POST", "/v1/admin/accounts/acc-d/g/credits", { kind: "grant", credits: 100, ref_id: "op-1", note: "" })).toEqual({ status: 400, body: { error: "理由を書いてください。" } });
+  const r = await admin("POST", "/v1/admin/accounts/acc-d/g/credits", { kind: "grant", credits: 100, ref_id: "op-1", note: "連絡先 090-1234-5678 のおわび" });
+  expect(r.status).toBe(201);
+  expect(r.body.account).toMatchObject({ purchased: 100 });
+  expect(r.body.entry.note).not.toContain("090-1234-5678");
+  expect(r.body.entry).toMatchObject({ kind: "grant", actor: "operator" });
+  expect((await admin("POST", "/v1/admin/accounts/acc-d/g/credits", { kind: "purchase", credits: 100, ref_id: "op-2", note: "x" })).status).toBe(400);
+});
+
+it("adjust can be negative; the same ref_id is not added twice", async () => {
+  const body = { kind: "adjust", credits: -40, ref_id: "op-3", note: "訂正" };
+  expect((await admin("POST", "/v1/admin/accounts/acc-d/adj/credits", body)).status).toBe(201);
+  const again = await admin("POST", "/v1/admin/accounts/acc-d/adj/credits", body);
+  expect(again.status).toBe(200);
+  expect(again.body.account).toMatchObject({ purchased: -40 });
+  expect((await admin("POST", "/v1/admin/accounts/acc-d/adj/credits", { ...body, credits: 0, ref_id: "op-4" })).status).toBe(400);
+});
+
+it("operator can raise cap_max for one account", async () => {
+  expect(await admin("PATCH", "/v1/admin/accounts/acc-e/big", { cap: 40000 })).toEqual({ status: 400, body: { error: "上限は天井（20000）以下にしてください。" } });
+  expect((await admin("PATCH", "/v1/admin/accounts/acc-e/big", { cap_max: 50000, cap: 40000, name: "大口" })).body).toMatchObject({ cap: 40000, cap_max: 50000, name: "大口" });
+});
+
+it("saves service settings and refuses a default cap over the ceiling", async () => {
+  expect((await admin("GET", "/v1/admin/credit-settings/acc-f")).body).toEqual({ allowance: 1000, cap: 5000, cap_max: 20000, multiplier: 2, saved: false });
+  expect(await admin("PUT", "/v1/admin/credit-settings/acc-f", { allowance: 500, cap: 30000, cap_max: 20000, multiplier: 2 })).toEqual({ status: 400, body: { error: "上限の初期値は天井以下にしてください。" } });
+  expect((await admin("PUT", "/v1/admin/credit-settings/acc-f", { allowance: 500, cap: 3000, cap_max: 20000, multiplier: 0 })).status).toBe(400);
+  const ok = await admin("PUT", "/v1/admin/credit-settings/acc-f", { allowance: 500, cap: 3000, cap_max: 20000, multiplier: 2.5 });
+  expect(ok).toEqual({ status: 200, body: { allowance: 500, cap: 3000, cap_max: 20000, multiplier: 2.5, saved: true } });
+});
+
+it("month summary separates real cost, credits and learning cost", async () => {
+  await env.DB.prepare(
+    "INSERT INTO usage_ledger (at, app_id, tenant_id, user_id, trigger, model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost_yen, credits) VALUES (?, 'acc-g', 't', 'u', 'login', 'm', 0, 0, 0, 0, 10, 20)",
+  ).bind(Date.now()).run();
+  await admin("POST", "/v1/admin/accounts/acc-g/t/credits", { kind: "grant", credits: 50, ref_id: "op-g", note: "試用" });
+  await env.DB.prepare("INSERT INTO credit_entries (at, app_id, tenant_id, kind, credits, ref_id, actor) VALUES (?, 'acc-g', 't', 'purchase', 300, 'p', 'service'), (?, 'acc-g', 't', 'refund', -100, 'r', 'service')")
+    .bind(Date.now(), Date.now()).run();
+  await env.DB.prepare("INSERT INTO learn_runs (app_id, version, trigger, status, created_at, cost_yen) VALUES ('acc-g', '1', 'manual', 'done', ?, 7)").bind(Date.now()).run();
+  const r = await admin("GET", "/v1/admin/credit-months");
+  expect(r.body.months.find((m: any) => m.app_id === "acc-g")).toEqual({ app_id: "acc-g", cost_yen: 10, credits_used: 20, credits_purchased: 300, credits_refunded: 100, credits_granted: 50, learn_cost_yen: 7 });
+});
