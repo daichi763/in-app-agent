@@ -148,6 +148,68 @@ async function main() {
       }
     });
 
+    await check("10. トラックパッドで勢いよく払っても1枚だけ進む。縦のスクロールでは動かない", async () => {
+      const box = await page.locator(".agent-card").boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const swipe = async () => {
+        for (let i = 0; i < 12; i++) {
+          await page.mouse.wheel(60, 0);
+          await sleep(20);
+        }
+      };
+      await swipe();
+      expect((await prog()) === "2 / 4", `1回目の払いのあと: ${await prog()}`);
+      await sleep(400);
+      await swipe();
+      expect((await prog()) === "3 / 4", `2回目の払いのあと: ${await prog()}`);
+      await sleep(400);
+      for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 300);
+      await sleep(400);
+      expect((await prog()) === "3 / 4", `縦のスクロールのあと: ${await prog()}`);
+      while (await prev.isEnabled()) await prev.click();
+    });
+
+    // カードの説明文の真ん中（または el の真ん中）から横に dx だけつかんで動かす
+    const drag = async (dx, sel = ".agent-card-summary") => {
+      const box = await page.locator(sel).first().boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 10; i++) await page.mouse.move(x + (dx * i) / 10, y);
+      await page.mouse.up();
+      await sleep(300);
+    };
+
+    await check("11. マウスでつかんで左へ動かすと次へ、右で戻る。少しだけなら動かない", async () => {
+      await drag(-120);
+      expect((await prog()) === "2 / 4", `左へ動かしたあと: ${await prog()}`);
+      await drag(120);
+      expect((await prog()) === "1 / 4", `右へ動かしたあと: ${await prog()}`);
+      await drag(-30);
+      expect((await prog()) === "1 / 4", `少しだけ動かしたあと: ${await prog()}`);
+    });
+
+    await check("12. 選択肢ボタンの上から動かしても、カードも動かず選択肢も押されない", async () => {
+      const before = await page.locator(".agent-log").textContent();
+      const t = await title();
+      await drag(-120, ".agent-options button");
+      await sleep(500);
+      expect((await title()) === t, `カードが「${await title()}」に変わった`);
+      expect((await page.locator(".agent-log").textContent()) === before, "選択肢が押された（ログが増えた）");
+    });
+
+    await check("13. ← → で切り替わる。文字入力欄ではカードは動かない", async () => {
+      await next.focus();
+      await page.keyboard.press("ArrowRight");
+      expect((await prog()) === "2 / 4", `→ のあと: ${await prog()}`);
+      await page.keyboard.press("ArrowLeft");
+      expect((await prog()) === "1 / 4", `← のあと: ${await prog()}`);
+      await page.locator(".agent-input input").focus();
+      await page.keyboard.press("ArrowRight");
+      expect((await prog()) === "1 / 4", `入力欄で → のあと: ${await prog()}`);
+    });
+
     // ---- ここから下はカードの数が変わる ----
 
     await check("6. 2枚目を見ている間に新しいカードが届いても、見ているカードは変わらない", async () => {

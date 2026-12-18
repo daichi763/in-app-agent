@@ -1176,7 +1176,61 @@
   ui.later.addEventListener("click", later);
   ui.prev.addEventListener("click", () => move(-1));
   ui.next.addEventListener("click", () => move(1));
+  // トラックパッドの横スワイプ：勢いよく払うとホイールが何十回も来るので、静かになるまでは1枚だけ。縦は邪魔しない。
+  const WHEEL_STEP = 40;
+  const WHEEL_QUIET = 250;
+  const wheel = { sum: 0, moved: false, timer: null };
+  ui.cardSlot.addEventListener(
+    "wheel",
+    (e) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      wheel.sum += e.deltaX;
+      if (!wheel.moved && Math.abs(wheel.sum) >= WHEEL_STEP) {
+        wheel.moved = true;
+        move(Math.sign(wheel.sum));
+      }
+      clearTimeout(wheel.timer);
+      wheel.timer = setTimeout(() => {
+        wheel.sum = 0;
+        wheel.moved = false;
+      }, WHEEL_QUIET);
+    },
+    { passive: false },
+  );
+  // マウス（や指）でつかんで横に動かす。ボタンの上から始めたときは動かさない（押し間違いを防ぐ）。
+  const DRAG_STEP = 50;
+  let drag = null; // { card, x, id, dx }
+  ui.cardSlot.addEventListener("pointerdown", (e) => {
+    const card = e.target.closest(".agent-card");
+    if (!card || e.button !== 0 || e.target.closest("button")) return;
+    drag = { card, x: e.clientX, id: e.pointerId, dx: 0 };
+  });
+  ui.cardSlot.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.dx = e.clientX - drag.x;
+    if (!drag.card.classList.contains("dragging") && Math.abs(drag.dx) > 6) {
+      drag.card.classList.add("dragging");
+      drag.card.setPointerCapture?.(e.pointerId);
+    }
+    if (drag.card.classList.contains("dragging")) drag.card.style.transform = `translateX(${drag.dx * 0.6}px)`;
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { card, dx } = drag;
+    drag = null;
+    card.classList.remove("dragging");
+    card.style.transform = "";
+    if (Math.abs(dx) >= DRAG_STEP) move(dx < 0 ? 1 : -1);
+  };
+  ui.cardSlot.addEventListener("pointerup", endDrag);
+  ui.cardSlot.addEventListener("pointercancel", endDrag);
   addEventListener("keydown", (e) => {
+    // ← →：パネルの中にいて、文字入力欄でないときだけ（入力欄ではカーソルを動かす）
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && ui.panel.contains(document.activeElement) && document.activeElement !== ui.input) {
+      if (move(e.key === "ArrowRight" ? 1 : -1)) e.preventDefault();
+      return;
+    }
     if (e.key === "Escape" && mode === "active") later();
     else if (e.key === "Escape" && mode === "guide") endGuide(true);
   });

@@ -80,6 +80,8 @@
 @keyframes agentDot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 
 .agent-card { margin: 6px 14px 4px; border: 1px solid #e6e8ec; border-radius: 12px; padding: 12px 13px; animation: agentCardIn .3s ease; }
+.agent-card { touch-action: pan-y; transition: transform .15s ease; }
+.agent-card.dragging { transition: none; user-select: none; cursor: grabbing; }
 .agent-card.from-right { animation: agentSlideFromRight .22s ease; }
 .agent-card.from-left { animation: agentSlideFromLeft .22s ease; }
 @keyframes agentSlideFromRight { from { opacity: 0; transform: translateX(24px); } }
