@@ -210,6 +210,36 @@ async function main() {
       expect((await prog()) === "1 / 4", `入力欄で → のあと: ${await prog()}`);
     });
 
+    await check("14. カードの上で押してパネルの外へ離したあと、ボタンを離したまま動かしてもカードは付いてこず、押しても切り替わらない", async () => {
+      const t = await title();
+      const box = await page.locator(".agent-card-summary").boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 150, { steps: 5 }); // 真上（ログの方）へ。横には動かさない
+      await page.mouse.up();
+      await page.mouse.move(x, y, { steps: 3 });
+      await page.mouse.move(x - 120, y, { steps: 10 }); // ボタンは押していない
+      const dragging = await page.$eval(".agent-card", (el) => el.classList.contains("dragging") || !!el.style.transform);
+      expect(!dragging, "ボタンを離しているのにカードが付いてくる");
+      await page.mouse.click(x - 120, y);
+      await sleep(300);
+      expect((await title()) === t, `押しただけでカードが「${await title()}」に変わった`);
+    });
+
+    await check("15. カードの中（選択肢ボタン・説明文）から → を2回押すと2枚進む", async () => {
+      await page.locator(".agent-options button").first().focus();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      expect((await prog()) === "3 / 4", `選択肢から → 2回のあと: ${await prog()}`);
+      while (await prev.isEnabled()) await prev.click();
+      await page.locator(".agent-card-summary").click();
+      await page.keyboard.press("ArrowRight");
+      expect((await prog()) === "2 / 4", `説明文を押して → のあと: ${await prog()}`);
+      while (await prev.isEnabled()) await prev.click();
+    });
+
     // ---- ここから下はカードの数が変わる ----
 
     await check("6. 2枚目を見ている間に新しいカードが届いても、見ているカードは変わらない", async () => {
@@ -219,6 +249,55 @@ async function main() {
       await page.waitForFunction(() => document.querySelector(".agent-progress")?.textContent.endsWith("/ 5"), null, { timeout: 15000 });
       await idle();
       expect((await title()) === seen, `見ていたカード「${seen}」が「${await title()}」に変わった`);
+    });
+
+    // 新しい申請は必ず新しいカードになる。カードを1枚足して、数を崩さずに次の確かめで1枚使う。
+    const addCard = async () => {
+      const n = Number((await prog()).split("/")[1]);
+      await page.locator('[data-sim="new_correction"]').click();
+      await page.waitForFunction((m) => document.querySelector(".agent-progress")?.textContent.endsWith(`/ ${m}`), n + 1, { timeout: 15000 });
+      await idle();
+    };
+    const navMatches = async () => {
+      const [i, n] = (await prog()).split("/").map((x) => Number(x.trim()));
+      return (await prev.isDisabled()) === (i === 1) && (await next.isDisabled()) === (i === n);
+    };
+
+    await check("16. 「後で」の通信中に新しいカードが届いても、カードのボタンは押せないまま", async () => {
+      await page.route("**/v1/defer", async (route) => {
+        await sleep(3000);
+        await route.continue();
+      });
+      try {
+        const t = await title();
+        await aside("later");
+        await addCard();
+        const enabled = await page.$$eval(".agent-card button", (bs) => bs.filter((b) => !b.disabled).length);
+        expect(enabled === 0, `通信中なのに押せるボタンが ${enabled} 個`);
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`);
+      } finally {
+        await page.unroute("**/v1/defer");
+      }
+    });
+
+    await check("17. 「後で」の通信中に右上の「後で」を押し、すぐ取り消しても ‹ › は押せる", async () => {
+      await addCard();
+      await page.route("**/v1/defer", async (route) => {
+        await sleep(500);
+        await route.continue();
+      });
+      try {
+        const t = await title();
+        await aside("later");
+        await page.keyboard.press("Escape");
+        await waitLog(`「${t}」は3時間後にもう一度お知らせします。`);
+        await page.locator(".agent-char").click();
+        await sleep(300);
+        expect(await page.locator(".agent-panel.open").count(), "パネルが閉じた");
+        expect(await navMatches(), `‹ › が合っていない（${await prog()}、‹ ${await prev.isDisabled() ? "押せない" : "押せる"}、› ${await next.isDisabled() ? "押せない" : "押せる"}）`);
+      } finally {
+        await page.unroute("**/v1/defer");
+      }
     });
 
     await check("7. 「後で」の通信中は › が押せず、結果は押したカードに付く", async () => {
@@ -238,30 +317,33 @@ async function main() {
       }
     });
 
-    await check("3. 2枚目で「断る」と、もとの3枚目が出て「2 / 3」", async () => {
+    await check("3. 2枚目で「断る」と、もとの3枚目が出て、分母が1つ減る", async () => {
       const all = await titles();
-      expect(all.length === 4, `残り: ${all.join(" / ")}`);
+      expect(all.length >= 4, `残り: ${all.join(" / ")}`);
       await next.click();
       await aside("decline");
       await waitLog(`「${all[1]}」はもう出しません`);
       await page.waitForFunction((t) => document.querySelector(".agent-card-title")?.textContent === t, all[2], { timeout: 5000 });
-      expect((await prog()) === "2 / 3", `数字: ${await prog()}`);
+      expect((await prog()) === `2 / ${all.length - 1}`, `数字: ${await prog()}（前は ${all.length} 件）`);
     });
 
-    await check("4. 最後のカードで「断る」と、一つ左が出て「2 / 2」", async () => {
+    await check("4. 最後のカードで「断る」と、一つ左が出て、それが最後", async () => {
       const all = await titles();
       while (await next.isEnabled()) await next.click();
       await aside("decline");
       await waitLog(`「${all.at(-1)}」はもう出しません`);
       await page.waitForFunction((t) => document.querySelector(".agent-card-title")?.textContent === t, all.at(-2), { timeout: 5000 });
-      expect((await prog()) === "2 / 2", `数字: ${await prog()}`);
+      const n = all.length - 1;
+      expect((await prog()) === `${n} / ${n}`, `数字: ${await prog()}（前は ${all.length} 件）`);
     });
 
     await check("5. 残り1枚なら、数字・‹ ›・点は出ない", async () => {
-      const t = await title();
-      await aside("decline");
-      await waitLog(`「${t}」はもう出しません`);
-      await page.waitForFunction((x) => document.querySelector(".agent-card-title")?.textContent !== x, t, { timeout: 5000 });
+      while (await prog()) {
+        const t = await title();
+        await aside("decline");
+        await waitLog(`「${t}」はもう出しません`);
+        await page.waitForFunction((x) => document.querySelector(".agent-card-title")?.textContent !== x, t, { timeout: 5000 });
+      }
       expect((await prog()) === "", `数字: ${await prog()}`);
       expect(!(await prev.isVisible()) && !(await next.isVisible()), "‹ › が見えている");
       expect((await dots()).length === 0, "点が出ている");

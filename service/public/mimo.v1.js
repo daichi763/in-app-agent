@@ -354,8 +354,10 @@
     clearTimeout(closeTimer);
     leaving = false;
     hidePeek();
-    if (mode === "active") return Promise.resolve();
+    const wasActive = mode === "active";
     mode = "active";
+    renderNav(); // ‹ › が押せるかは mode と leaving で決まる
+    if (wasActive) return Promise.resolve();
     place(activePos());
     return new Promise((r) =>
       setTimeout(() => {
@@ -372,6 +374,7 @@
     ui.panel.classList.remove("open");
     setTimeout(() => place(homePos()), 200);
     updateBadge();
+    renderNav();
   }
 
   function scheduleClose(ms = 4000) {
@@ -495,7 +498,9 @@
     const to = queue[i + step];
     if (!to) return false;
     viewing = to.id;
+    const hadFocus = ui.cardSlot.contains(document.activeElement); // 消えるカードのボタンにいたら、カードの場所に残す
     renderCard({ from: step > 0 ? "right" : "left" });
+    if (hadFocus) ui.cardSlot.focus({ preventScroll: true });
     return true;
   }
   // 数字・‹ ›・点を、カードを描き直さずに合わせる
@@ -520,12 +525,15 @@
 
   // from: 利用者が切り替えたときの向き（すべり込み）。ひとりでに出たとき（開いた・片付いた）だけミモが指さす。
   function renderCard({ from } = {}) {
-    ui.cardSlot.innerHTML = "";
     const p = current();
     renderNav();
     updateBadge();
+    // 通信中のカードは描き直さない（押せないボタンが押せるボタンに戻ってしまう）
+    if (cardBusy && p && ui.cardSlot.firstElementChild?.dataset.id === p.id) return;
+    ui.cardSlot.innerHTML = "";
     if (!p) return;
     const card = document.createElement("div");
+    card.dataset.id = p.id;
     card.className = from ? `agent-card from-${from}` : "agent-card";
     card.dataset.priority = p.priority;
     const title = document.createElement("div");
@@ -892,6 +900,7 @@
     // 連打しても、案内は1回だけ
     if (mode !== "active" || leaving) return;
     leaving = true;
+    renderNav();
     clearTimeout(closeTimer);
     snoozedUntil = Date.now() + 2 * 60 * 1000;
     mascot.once("later");
@@ -1206,8 +1215,16 @@
     if (!card || e.button !== 0 || e.target.closest("button")) return;
     drag = { card, x: e.clientX, id: e.pointerId, dx: 0 };
   });
+  const cancelDrag = () => {
+    if (!drag) return;
+    drag.card.classList.remove("dragging");
+    drag.card.style.transform = "";
+    drag = null;
+  };
   ui.cardSlot.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
+    // ボタンを離している（外で離した）・カードが描き直された → つかみはおしまい
+    if (!(e.buttons & 1) || !drag.card.isConnected) return cancelDrag();
     drag.dx = e.clientX - drag.x;
     if (!drag.card.classList.contains("dragging") && Math.abs(drag.dx) > 6) {
       drag.card.classList.add("dragging");
@@ -1218,13 +1235,12 @@
   const endDrag = (e) => {
     if (!drag || e.pointerId !== drag.id) return;
     const { card, dx } = drag;
-    drag = null;
-    card.classList.remove("dragging");
-    card.style.transform = "";
-    if (Math.abs(dx) >= DRAG_STEP) move(dx < 0 ? 1 : -1);
+    cancelDrag();
+    if (card.isConnected && Math.abs(dx) >= DRAG_STEP) move(dx < 0 ? 1 : -1);
   };
-  ui.cardSlot.addEventListener("pointerup", endDrag);
-  ui.cardSlot.addEventListener("pointercancel", endDrag);
+  // パネルの外で離しても終わらせる
+  addEventListener("pointerup", endDrag);
+  addEventListener("pointercancel", endDrag);
   addEventListener("keydown", (e) => {
     // ← →：パネルの中にいて、文字入力欄でないときだけ（入力欄ではカーソルを動かす）
     if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && ui.panel.contains(document.activeElement) && document.activeElement !== ui.input) {
@@ -1311,7 +1327,7 @@
         </div>
         <div class="agent-log" aria-live="polite"></div>
         <button class="agent-newer" type="button" hidden>新しい発言 ↓</button>
-        <div class="agent-card-slot"></div>
+        <div class="agent-card-slot" tabindex="-1"></div>
         <div class="agent-dots" aria-hidden="true"></div>
         <form class="agent-input">
           <input type="text" placeholder="使い方やデータについて質問する" aria-label="アシスタントへの質問" maxlength="2000" />
