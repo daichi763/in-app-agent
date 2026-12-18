@@ -1,6 +1,5 @@
-import { SELF, env } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { expect, it } from "vitest";
-import { signRequest } from "../src/auth";
 import { costYen, monthKey, recordUsage } from "../src/budget";
 
 const DEC = Date.UTC(2026, 11, 15, 3); // 2026-12-15 12:00 JST
@@ -40,25 +39,4 @@ it("records usage and returns its cost", async () => {
   const row = await env.DB.prepare("SELECT * FROM usage_ledger WHERE tenant_id='rec'").first<any>();
   expect(row).toMatchObject({ trigger: "login", model: "claude-sonnet-5-5", input_tokens: 1000, cache_write_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 });
   expect(row.credits).toBeCloseTo(3.9, 5);
-});
-
-it("budget PUT requires the app signature", async () => {
-  await env.DB.prepare("INSERT INTO apps (app_id, base_url, origin, secret_name) VALUES ('shiftnote', 'http://app.test', 'http://app.test', 'APP_SECRET_SHIFTNOTE')").run();
-  const body = JSON.stringify({ budget_yen: 2000 });
-  const url = "https://mimo.test/v1/tenants/put1/budget";
-  const unsigned = await SELF.fetch(url, { method: "PUT", body, headers: { "X-Mimo-App": "shiftnote" } });
-  expect(unsigned.status).toBe(401);
-  const ts = Math.floor(Date.now() / 1000);
-  const sig = await signRequest("PUT", "/v1/tenants/put1/budget", body, "test-shiftnote-secret", ts);
-  const ok = await SELF.fetch(url, { method: "PUT", body, headers: { "X-Mimo-App": "shiftnote", "X-Mimo-Timestamp": String(ts), "X-Mimo-Signature": sig } });
-  expect(ok.status).toBe(200);
-  expect(await ok.json()).toEqual({ ok: true });
-  const row = await env.DB.prepare("SELECT budget_yen FROM tenant_budgets WHERE app_id='shiftnote' AND tenant_id='put1'").first<any>();
-  expect(row.budget_yen).toBe(2000);
-  const badBody = JSON.stringify({ budget_yen: -1 });
-  const bad = await SELF.fetch(url, { method: "PUT", body: badBody, headers: { "X-Mimo-App": "shiftnote", "X-Mimo-Timestamp": String(ts), "X-Mimo-Signature": await signRequest("PUT", "/v1/tenants/put1/budget", badBody, "test-shiftnote-secret", ts) } });
-  expect(bad.status).toBe(400);
-  // a captured request cannot be replayed against another tenant's budget
-  const replay = await SELF.fetch("https://mimo.test/v1/tenants/put2/budget", { method: "PUT", body, headers: { "X-Mimo-App": "shiftnote", "X-Mimo-Timestamp": String(ts), "X-Mimo-Signature": sig } });
-  expect(replay.status).toBe(401);
 });

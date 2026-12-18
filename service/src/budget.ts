@@ -58,21 +58,3 @@ export async function recordUsage(
     .run();
   return yen;
 }
-
-/** Body of PUT /v1/tenants/:tenant_id/budget. */
-export function parseBudgetBody(body: string): number | null {
-  try {
-    const v = JSON.parse(body)?.budget_yen;
-    return Number.isInteger(v) && v >= 0 ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function setBudget(env: Env, app_id: string, tenant_id: string, budget_yen: number): Promise<void> {
-  await env.DB.prepare(
-    "INSERT INTO tenant_budgets (app_id, tenant_id, budget_yen) VALUES (?, ?, ?) ON CONFLICT (app_id, tenant_id) DO UPDATE SET budget_yen = excluded.budget_yen",
-  )
-    .bind(app_id, tenant_id, budget_yen)
-    .run();
-}

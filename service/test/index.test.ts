@@ -18,8 +18,10 @@ it("unknown paths are 404", async () => {
 it("migrations applied", async () => {
   const t = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
   expect(t.results.map((x: any) => x.name)).toEqual(
-    expect.arrayContaining(["apps", "tenant_budgets", "usage_ledger", "proposal_log", "budget_alerts"]),
+    expect.arrayContaining(["apps", "usage_ledger", "proposal_log", "credit_settings", "accounts", "account_months", "credit_entries", "credit_alerts"]),
   );
+  expect(t.results.map((x: any) => x.name)).not.toEqual(expect.arrayContaining(["tenant_budgets"]));
+  expect(t.results.map((x: any) => x.name)).not.toEqual(expect.arrayContaining(["budget_alerts"]));
 });
 
 const miss = async (body: unknown, token?: string) =>

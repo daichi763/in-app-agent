@@ -1,4 +1,5 @@
 // The app registry and the client for an app's /mimo/* endpoints.
+import { AuthError, appSecret, verifySignedRequest } from "./auth";
 import type { ActionResult, AttentionList, Env, HelpArticle, Manifest, ReadResult } from "./contract";
 import { recordManifestVersion } from "./guides";
 import { onVersionChange } from "./learn-store";
@@ -130,4 +131,18 @@ export async function cachedManifest(env: Env, client: AppClient, who: ManifestV
 /** Drops the app's cached manifests, so the next call reads them again. */
 export function forgetManifest(appId: string): void {
   for (const key of manifestCache.keys()) if ((JSON.parse(key) as string[])[0] === appId) manifestCache.delete(key);
+}
+
+/** App-to-service call: X-Mimo-App names the app, its key signs the method, path and body. */
+export async function verifyAppRequest(req: Request, env: Env): Promise<{ app_id: string; body: string } | null> {
+  const appId = req.headers.get("X-Mimo-App") ?? "";
+  const app = await getApp(env, appId);
+  const secret = app && appSecret(env, app.secret_name);
+  if (!secret) return null;
+  try {
+    return { app_id: appId, body: await verifySignedRequest(req, secret) };
+  } catch (e) {
+    if (e instanceof AuthError) return null;
+    throw e;
+  }
 }

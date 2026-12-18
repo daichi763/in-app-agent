@@ -1,7 +1,7 @@
 import { handleAdmin } from "./admin";
-import { AuthError, appSecret, verifyPassport, verifySignedRequest } from "./auth";
-import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin } from "./apps";
-import { parseBudgetBody, setBudget } from "./budget";
+import { handleAccounts } from "./accounts-api";
+import { AuthError, appSecret, verifyPassport } from "./auth";
+import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin, verifyAppRequest } from "./apps";
 import { purgeMisses, recordMiss } from "./guides";
 import { redact } from "./redact";
 import type { Env, Passport, Trigger, View } from "./contract";
@@ -14,20 +14,6 @@ export { Learner } from "./learner";
 
 export const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
-
-/** App-to-service call: X-Mimo-App names the app, its key signs the body. */
-async function verifyAppRequest(req: Request, env: Env): Promise<{ app_id: string; body: string } | null> {
-  const appId = req.headers.get("X-Mimo-App") ?? "";
-  const app = await getApp(env, appId);
-  const secret = app && appSecret(env, app.secret_name);
-  if (!secret) return null;
-  try {
-    return { app_id: appId, body: await verifySignedRequest(req, secret) };
-  } catch (e) {
-    if (e instanceof AuthError) return null;
-    throw e;
-  }
-}
 
 /** Checks the Bearer passport against the key of the app it names. */
 async function authenticate(req: Request, env: Env): Promise<Caller | Response> {
@@ -175,15 +161,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   const admin = await handleAdmin(req, env, Date.now());
   if (admin) return admin;
 
-  const budgetPath = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/budget$/);
-  if (req.method === "PUT" && budgetPath) {
-    const appId = await verifyAppRequest(req, env);
-    if (!appId) return json({ error: "signature_invalid" }, 401);
-    const yen = parseBudgetBody(appId.body);
-    if (yen === null) return json({ error: "bad_request" }, 400);
-    await setBudget(env, appId.app_id, decodeURIComponent(budgetPath[1]), yen);
-    return json({ ok: true });
-  }
+  const accounts = await handleAccounts(req, env, Date.now());
+  if (accounts) return accounts;
   return json({ error: "not_found" }, 404);
 }
 
