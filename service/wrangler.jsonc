@@ -21,7 +21,6 @@
   "triggers": { "crons": ["17 3 * * *"] },
   "vars": {
     "MODEL_ROUTES": "{\"login\":\"claude-sonnet-5-5\",\"user_message\":\"claude-sonnet-5-5\",\"external_event\":\"claude-haiku-5-5\",\"action_result\":\"claude-haiku-5-5\"}",
-    "FX_JPY_PER_USD": "150",
-    "DEFAULT_BUDGET_YEN": "500"
+    "FX_JPY_PER_USD": "150"
   }
 }

@@ -1,4 +1,4 @@
-// Cost of each model call, the usage ledger and the monthly per-tenant cap.
+// Cost of each model call and the usage ledger. Whether a call may run is in credits.ts.
 import type { Env } from "./contract";
 import { serviceSettings } from "./credits";
 import { modelInfo, type Rates } from "./models";
@@ -57,35 +57,6 @@ export async function recordUsage(
     .bind(row.at, row.app_id, row.tenant_id, row.user_id, row.trigger, row.model, u.input_tokens, u.cache_creation_input_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.output_tokens, yen, credits)
     .run();
   return yen;
-}
-
-export async function budgetStatus(
-  env: Env,
-  app_id: string,
-  tenant_id: string,
-  at: number,
-  opts: { claimAlert?: boolean } = {},
-): Promise<{ used: number; cap: number; allowed: boolean; newAlert: 80 | 100 | null }> {
-  const [start, end] = monthRange(at);
-  const [sum, budget] = await env.DB.batch([
-    env.DB.prepare("SELECT COALESCE(SUM(cost_yen), 0) AS used FROM usage_ledger WHERE app_id = ? AND tenant_id = ? AND at >= ? AND at < ?").bind(app_id, tenant_id, start, end),
-    env.DB.prepare("SELECT budget_yen FROM tenant_budgets WHERE app_id = ? AND tenant_id = ?").bind(app_id, tenant_id),
-  ]);
-  const used = Number((sum.results[0] as { used: number }).used);
-  const row = budget.results[0] as { budget_yen: number } | undefined;
-  const cap = row ? row.budget_yen : Number(env.DEFAULT_BUDGET_YEN) || 500;
-
-  let newAlert: 80 | 100 | null = null;
-  if (opts.claimAlert === false) return { used, cap, allowed: used < cap, newAlert };
-  const month = monthKey(at);
-  for (const level of [80, 100] as const) {
-    if (used < (cap * level) / 100) continue;
-    const r = await env.DB.prepare("INSERT OR IGNORE INTO budget_alerts (app_id, tenant_id, month, level, at) VALUES (?, ?, ?, ?, ?)")
-      .bind(app_id, tenant_id, month, level, at)
-      .run();
-    if (r.meta.changes > 0) newAlert = level; // the higher level wins when both are new
-  }
-  return { used, cap, allowed: used < cap, newAlert };
 }
 
 /** Body of PUT /v1/tenants/:tenant_id/budget. */

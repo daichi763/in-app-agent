@@ -2,9 +2,10 @@
 // cards, a short reply (or SILENT). Changes from the prototype's liveLoop:
 // model per trigger, short calls on Haiku, budget checks, redaction.
 import { AppError, type AppClient } from "./apps";
-import { budgetStatus, recordUsage } from "./budget";
+import { recordUsage } from "./budget";
+import { accountStatus, claimCreditAlert, type CreditAlert } from "./credits";
 import type { Emit, Env, Manifest, Passport, Trigger, View } from "./contract";
-import { runRulesTurn } from "./agent-rules";
+import { runRulesTurn, STOPPED_NOTICE } from "./agent-rules";
 import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
 import { modelInfo, type Provider } from "./models";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prompt";
@@ -21,6 +22,8 @@ const MAX_CALLS = 8;
 const MAX_HISTORY_CHARS = 100_000;
 const MAX_RETRIES = 2;
 const DEFAULT_ROUTE = "claude-sonnet-5-5";
+/** Alerts about buying credits link to the app's billing page; the cap ones do not. */
+const BUY_ALERTS: ReadonlySet<CreditAlert> = new Set(["allowance_80", "allowance_100", "no_credits"]);
 
 export { requestParams } from "./drivers";
 
@@ -97,16 +100,17 @@ export async function runLiveTurn(ctx: {
     emit(e);
   };
 
-  /** Checks the monthly cap; an admin also gets the 80% / 100% alert once. */
-  const budgetAllows = async () => {
-    const s = await budgetStatus(env, pp.app_id, pp.tenant_id, ctx.now(), { claimAlert: isAdmin });
-    if (s.newAlert) emit({ type: "budget", level: s.newAlert, ...(m.budget_upgrade_url ? { upgradeUrl: m.budget_upgrade_url } : {}) });
-    return s.allowed;
+  /** Why the credits stop the AI, or null while it may run. An admin also gets each alert once a month. */
+  const creditsStop = async (): Promise<"no_credits" | "cap" | null> => {
+    const s = await accountStatus(env, pp.app_id, pp.tenant_id, ctx.now());
+    const alert = isAdmin ? await claimCreditAlert(env, s, ctx.now()) : null;
+    if (alert) emit({ type: "budget", kind: alert, ...(m.budget_upgrade_url && BUY_ALERTS.has(alert) ? { upgradeUrl: m.budget_upgrade_url } : {}) });
+    return s.state === "stopped_cap" ? "cap" : s.state === "stopped_no_credits" ? "no_credits" : null;
   };
 
-  let allowed = await budgetAllows();
-  if (!allowed) {
-    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
+  let stop = await creditsStop();
+  if (stop) {
+    return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: stop, typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
   }
   emit({ type: "mode", mode: "live" });
 
@@ -146,11 +150,11 @@ export async function runLiveTurn(ctx: {
   try {
     let retries = 0;
     for (let call = 0; call < MAX_CALLS; call++) {
-      if (!allowed) {
+      if (stop) {
         if (!emitted) {
-          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: "budget", typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
+          return runRulesTurn({ trigger, userName: pp.name, attention: () => app.attention(), store: session.store, emit, reason: stop, typingMs: ctx.typingMs, helpUrl: m.help_url, guides: async () => ({ set: guides, manifest: m }) });
         }
-        emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
+        emit({ type: "notice", text: STOPPED_NOTICE[stop] });
         return;
       }
       const gate = makeTextGate(say);
@@ -167,7 +171,7 @@ export async function runLiveTurn(ctx: {
       gate.flush();
       spoken += gate.spoken;
       await recordUsage(env, { at: ctx.now(), app_id: pp.app_id, tenant_id: pp.tenant_id, user_id: pp.user_id, trigger: trigger.kind, model: step.model, usage: step.usage });
-      allowed = await budgetAllows(); // also raises the alert right after the call that crossed 80% / 100%
+      stop = await creditsStop(); // also raises the alert right after the call that crossed a line
 
       if (step.stop === "refusal") {
         say({ type: "text", text: "すみません、この内容にはお答えできません。" });

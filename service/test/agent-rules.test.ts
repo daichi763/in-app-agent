@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { runRulesTurn } from "../src/agent-rules";
+import { runRulesTurn, type RulesReason } from "../src/agent-rules";
 import type { AgentEvent, AttentionItem, AttentionList, Trigger } from "../src/contract";
 import { declineProposal, snoozeProposal, SNOOZE_MS, type ProposalStore } from "../src/proposals";
 import type { GuideSet } from "../src/guides";
@@ -24,7 +24,7 @@ const tc: AttentionItem = {
 };
 const rep: AttentionItem = { id: "rep:e1", kind: "reports", priority: "low", title: "日報未提出 1名", facts: "鈴木さん", suggested_actions: [{ action: "send_report_reminders", label: "リマインドを送る", params: { employee_ids: ["e1"] } }], page: "reports" };
 
-async function run(trigger: Trigger, items: AttentionItem[], store: ProposalStore, reason: "no_ai" | "budget" | "error" = "no_ai", guides?: () => Promise<GuideSet>) {
+async function run(trigger: Trigger, items: AttentionItem[], store: ProposalStore, reason: RulesReason = "no_ai", guides?: () => Promise<GuideSet>) {
   const loader = guides && (async () => ({ set: await guides(), manifest: M }));
   const events: AgentEvent[] = [];
   const list: AttentionList = { items, total: items.length };
@@ -87,13 +87,17 @@ it("external_event shows only new items, else stays silent", async () => {
   expect(loud.cards.map((c: any) => c.title)).toEqual(["12/16 早番に欠員 1名"]);
 });
 
-it("user_message explains there is no AI, or that the budget is used up", async () => {
+it("user_message explains there is no AI, that the credits are used up, or that the cap is reached", async () => {
   const r = await run({ kind: "user_message", text: "有給は？" }, [], newStore());
   expect(r.text).toContain("いまはAIに接続していないため、自由な質問にはお答えできません。");
-  const b = await run({ kind: "user_message", text: "有給は？" }, [], newStore(), "budget");
-  expect(b.events[1]).toEqual({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
-  expect(b.text).toContain("今月のAI利用枠を使い切ったため、質問にはお答えできません。");
+  const b = await run({ kind: "user_message", text: "有給は？" }, [], newStore(), "no_credits");
+  expect(b.events[1]).toEqual({ type: "notice", text: "AIのクレジットがなくなりました（込み分は来月1日に戻ります）。" });
+  expect(b.text).toContain("AIのクレジットがなくなったため、質問にはお答えできません。");
   expect(b.text).toContain("https://help.test");
+  const c = await run({ kind: "user_message", text: "有給は？" }, [], newStore(), "cap");
+  expect(c.events[1]).toEqual({ type: "notice", text: "今月のAIの上限に達しました（来月1日に戻ります）。" });
+  expect(c.text).toContain("今月のAIの上限に達したため、質問にはお答えできません。");
+  expect(c.text).toContain("https://help.test");
 });
 
 it("does not repeat an item the AI already turned into a card (same action and params)", async () => {
@@ -136,8 +140,8 @@ const withReminder: GuideSet = {
   targets: GUIDES.targets,
 };
 
-it("a question that fits a guide starts it, with or without the budget", async () => {
-  for (const reason of ["no_ai", "budget", "error"] as const) {
+it("a question that fits a guide starts it, with or without credits", async () => {
+  for (const reason of ["no_ai", "no_credits", "cap", "error"] as const) {
     const r = await run({ kind: "user_message", text: "打刻修正はどうやって承認しますか？" }, [], newStore(), reason, async () => GUIDES);
     expect(r.text).toBe("一緒にやりましょう。「打刻修正を承認する」をご案内します。");
     expect(r.events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "approve_corrections", title: "打刻修正を承認する" } });

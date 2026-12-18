@@ -5,7 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 import { runLiveWithFallback } from "./agent-live";
 import { runRulesTurn } from "./agent-rules";
 import { AppClient, AppError, cachedManifest, type AppRecord } from "./apps";
-import { budgetStatus } from "./budget";
+import { accountStatus, round1 } from "./credits";
 import { loadGuideSet, toClientGuide, type ClientGuide } from "./guides";
 import type { AgentEvent, Env, Passport, Proposal, Trigger, View } from "./contract";
 import { loadAiSettings } from "./ai-settings";
@@ -283,13 +283,13 @@ export class MimoSession extends DurableObject<Env> {
 
   private async state(caller: Caller): Promise<Response> {
     const { app_id, tenant_id } = caller.passport;
-    const b = await budgetStatus(this.env, app_id, tenant_id, Date.now(), { claimAlert: false });
+    const c = await accountStatus(this.env, app_id, tenant_id, Date.now());
     const now = Date.now();
     const wakeAt = nextWake(this.room.store, now);
     const visible = visibleProposals(this.room.store, now);
     // Cards back from 「後で」: the widget announces only these as 「後回しにしていた…」.
     const woke = visible.filter((p) => p.snoozedUntil !== undefined).map((p) => p.id);
-    return json({ openProposals: visible.map(toClient), woke, ...wakeFields(wakeAt, now), budget: { used: b.used, cap: b.cap } });
+    return json({ openProposals: visible.map(toClient), woke, ...wakeFields(wakeAt, now), credits: { used: round1(c.used), cap: round1(c.cap), state: c.state } });
   }
 
   /** 30 days after the last activity the room forgets everything. */

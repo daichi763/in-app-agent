@@ -267,12 +267,13 @@ it("serializes turns of the same room", async () => {
   expect(order.slice(0, firstDone + 1).every((x) => x.startsWith(firstTag))).toBe(true);
 });
 
-it("state reports open proposals and the month's budget", async () => {
+it("state reports open proposals and the month's credits", async () => {
   const tok = await passport();
   await login(tok);
   const s = await state(tok);
   expect(s.openProposals).toEqual([{ id: "p1", title: "日報未提出 1名", summary: "鈴木さん（090-1234-5678）", priority: "low", options: [{ id: "p1o1", label: "リマインドを送る", action: "send_report_reminders" }, { id: "p1o2", label: "画面を開く", action: "open_page", page: "reports" }] }]);
-  expect(s.budget).toEqual({ used: 0, cap: 500 });
+  expect(s.credits).toEqual({ used: 0, cap: 5000, state: "ok" });
+  expect(s.budget).toBeUndefined();
 });
 
 it("alarm wipes the room and cron purges old logs", async () => {

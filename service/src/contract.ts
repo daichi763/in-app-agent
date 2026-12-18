@@ -1,5 +1,6 @@
 // Shapes shared by the service, the app endpoints (/mimo/*) and the browser widget.
 // Every other module takes its types from here.
+import type { CreditAlert } from "./credits";
 import type { ClientGuide } from "./guides";
 
 export type JsonSchema = Record<string, unknown>;
@@ -86,7 +87,7 @@ export type AgentEvent =
   | { type: "proposals"; proposals: ClientProposal[] }
   | { type: "notice"; text: string }
   | { type: "error"; text: string }
-  | { type: "budget"; level: 80 | 100; upgradeUrl?: string }
+  | { type: "budget"; kind: CreditAlert; upgradeUrl?: string }
   | { type: "silent" }
   | { type: "guide"; guide: ClientGuide }
   | { type: "replies"; replies: string[] }
@@ -107,7 +108,6 @@ export interface Env {
   AGENT_MODE?: "live" | "rules";
   MODEL_ROUTES: string;
   FX_JPY_PER_USD: string;
-  DEFAULT_BUDGET_YEN: string;
   /** Delay per character for replies without the AI (tests use 0). */
   TYPING_MS?: string;
   /** Learner Durable Objects, one per app (learning how the app is used). */

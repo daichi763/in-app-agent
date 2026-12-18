@@ -1,10 +1,20 @@
-// Turns without the AI: no API key, the monthly budget used up, or the API failing.
+// Turns without the AI: no API key, the credits used up, the monthly cap reached, or the API failing.
 // Cards come straight from the app's attention list, so the panel keeps working.
 import type { AttentionItem, AttentionList, Emit, Manifest, Trigger } from "./contract";
 import { EMPTY_GUIDES, guideForAction, matchGuide, toClientGuide, type GuideSet } from "./guides";
 import { jobKey, LIMITS, openProposals, registerProposals, visibleProposals, withoutSetAside, type ProposalInput, type ProposalStore } from "./proposals";
 
-export type RulesReason = "no_ai" | "budget" | "error";
+export type RulesReason = "no_ai" | "no_credits" | "cap" | "error";
+
+/** What Mimo says when the credits stop the AI (also at the end of a turn stopped mid-way). */
+export const STOPPED_NOTICE = {
+  no_credits: "AIのクレジットがなくなりました（込み分は来月1日に戻ります）。",
+  cap: "今月のAIの上限に達しました（来月1日に戻ります）。",
+} as const;
+const STOPPED_ANSWER = {
+  no_credits: "AIのクレジットがなくなったため、質問にはお答えできません。",
+  cap: "今月のAIの上限に達したため、質問にはお答えできません。",
+} as const;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clip = (s: string, max: number) => ([...s].length <= max ? s : [...s].slice(0, max - 1).join("") + "…");
@@ -60,7 +70,7 @@ export async function runRulesTurn(ctx: {
       : Promise.resolve({ set: EMPTY_GUIDES, manifest: undefined }));
   const typing = ctx.typingMs ?? 18;
   emit({ type: "mode", mode: "rules" });
-  if (ctx.reason === "budget") emit({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
+  if (ctx.reason === "no_credits" || ctx.reason === "cap") emit({ type: "notice", text: STOPPED_NOTICE[ctx.reason] });
 
   // Items already turned into a card are not shown again: at login only open
   // cards count; during a session done cards count too, so a handled item does not
@@ -113,7 +123,7 @@ export async function runRulesTurn(ctx: {
         return emit({ type: "guide", guide: toClientGuide(g, set, manifest) });
       }
       const help = ctx.helpUrl ? `ヘルプセンター（${ctx.helpUrl}）をご覧ください。` : "ヘルプセンターをご覧ください。";
-      if (ctx.reason === "budget") return say(emit, `今月のAI利用枠を使い切ったため、質問にはお答えできません。${help}`, typing);
+      if (ctx.reason === "no_credits" || ctx.reason === "cap") return say(emit, `${STOPPED_ANSWER[ctx.reason]}${help}`, typing);
       return say(emit, "いまはAIに接続していないため、自由な質問にはお答えできません。AIに接続すると、ヘルプ記事と画面のデータをもとにお答えします。", typing);
     }
   }

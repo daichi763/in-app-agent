@@ -1,14 +1,9 @@
 import { SELF, env } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { signRequest } from "../src/auth";
-import { budgetStatus, costYen, monthKey, recordUsage } from "../src/budget";
+import { costYen, monthKey, recordUsage } from "../src/budget";
 
 const DEC = Date.UTC(2026, 11, 15, 3); // 2026-12-15 12:00 JST
-const spend = (tenant: string, yen: number, at = DEC) =>
-  env.DB.prepare(
-    "INSERT INTO usage_ledger (at, app_id, tenant_id, user_id, trigger, model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost_yen) VALUES (?, 'shiftnote', ?, 'u0', 'login', 'm', 0, 0, 0, 0, ?)",
-  ).bind(at, tenant, yen).run();
-
 it("prices Sonnet 5.5", () => {
   expect(costYen("claude-sonnet-5-5", { input_tokens: 1000, cache_creation_input_tokens: 2000, cache_read_input_tokens: 10000, output_tokens: 500 }, 150)).toBeCloseTo(1.95, 5);
 });
@@ -45,24 +40,6 @@ it("records usage and returns its cost", async () => {
   const row = await env.DB.prepare("SELECT * FROM usage_ledger WHERE tenant_id='rec'").first<any>();
   expect(row).toMatchObject({ trigger: "login", model: "claude-sonnet-5-5", input_tokens: 1000, cache_write_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 });
   expect(row.credits).toBeCloseTo(3.9, 5);
-});
-
-it("blocks at the cap and alerts once per level", async () => {
-  await spend("cap", 399);
-  expect(await budgetStatus(env, "shiftnote", "cap", DEC)).toEqual({ used: 399, cap: 500, allowed: true, newAlert: null });
-  await spend("cap", 1);
-  expect((await budgetStatus(env, "shiftnote", "cap", DEC)).newAlert).toBe(80);
-  expect((await budgetStatus(env, "shiftnote", "cap", DEC)).newAlert).toBeNull();
-  await spend("cap", 100);
-  expect(await budgetStatus(env, "shiftnote", "cap", DEC)).toEqual({ used: 500, cap: 500, allowed: false, newAlert: 100 });
-  expect((await budgetStatus(env, "shiftnote", "cap", DEC)).newAlert).toBeNull();
-});
-
-it("uses the tenant budget when set and starts over next month", async () => {
-  await env.DB.prepare("INSERT INTO tenant_budgets (app_id, tenant_id, budget_yen) VALUES ('shiftnote', 'big', 1000)").run();
-  await spend("big", 600);
-  expect(await budgetStatus(env, "shiftnote", "big", DEC)).toMatchObject({ used: 600, cap: 1000, allowed: true });
-  expect(await budgetStatus(env, "shiftnote", "big", Date.UTC(2027, 0, 5))).toMatchObject({ used: 0, allowed: true });
 });
 
 it("budget PUT requires the app signature", async () => {

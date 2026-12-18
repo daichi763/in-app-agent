@@ -187,9 +187,17 @@ it("SILENT emits silent and no text", async () => {
   expect(r.events.map((e) => e.type)).toEqual(["mode", "silent"]);
 });
 
-it("stops calling the model when the budget runs out mid-turn", async () => {
+/** An account with its own allowance / cap (credits), and optionally credits bought. */
+async function account(tenant: string, cols: { allowance?: number; cap?: number }, bought = 0) {
+  await env.DB.prepare("INSERT INTO accounts (app_id, tenant_id, allowance, cap, created_month) VALUES ('shiftnote', ?, ?, ?, '2026-12')")
+    .bind(tenant, cols.allowance ?? null, cols.cap ?? null)
+    .run();
+  if (bought) await env.DB.prepare("INSERT INTO credit_entries (at, app_id, tenant_id, kind, credits, ref_id, actor) VALUES (0, 'shiftnote', ?, 'purchase', ?, 'p', 'service')").bind(tenant, bought).run();
+}
+
+it("stops calling the model when the credits run out mid-turn", async () => {
   const tenant = `cap${++n}`;
-  await env.DB.prepare("INSERT INTO tenant_budgets VALUES ('shiftnote', ?, 1)").bind(tenant).run();
+  await account(tenant, { allowance: 1 });
   const big = { input_tokens: 10_000, output_tokens: 0 }; // 3 yen on Sonnet
   const r = await turn({ kind: "login", page: "dashboard" }, [msg([propose()], "tool_use", "claude-sonnet-5-5", big), msg([text("never")], "end_turn")], { tenant });
   expect(r.calls).toHaveLength(1);
@@ -197,27 +205,44 @@ it("stops calling the model when the budget runs out mid-turn", async () => {
   expect(r.events.some((e) => e.type === "mode" && e.mode === "rules")).toBe(false);
 });
 
-it("falls back to rules when the budget is exhausted before the turn", async () => {
+it("a turn stopped mid-way by the cap says so", async () => {
   const tenant = `cap${++n}`;
-  await env.DB.prepare("INSERT INTO tenant_budgets VALUES ('shiftnote', ?, 0)").bind(tenant).run();
+  await account(tenant, { cap: 1 }, 1000);
+  const big = { input_tokens: 10_000, output_tokens: 0 };
+  const r = await turn({ kind: "login", page: "dashboard" }, [msg([text("まず")], "pause_turn", "claude-sonnet-5-5", big), msg([text("never")], "end_turn")], { tenant });
+  expect(r.calls).toHaveLength(1);
+  expect(r.events).toContainEqual({ type: "notice", text: "今月のAIの上限に達しました（来月1日に戻ります）。" });
+});
+
+it("falls back to rules when the credits are used up before the turn", async () => {
+  const tenant = `cap${++n}`;
+  await account(tenant, { allowance: 0 });
   const r = await turn({ kind: "user_message", text: "有給は？" }, [msg([text("never")], "end_turn")], { tenant });
   expect(r.calls).toHaveLength(0);
   expect(r.events).toContainEqual({ type: "mode", mode: "rules" });
-  expect(r.events).toContainEqual({ type: "notice", text: "今月のAI利用枠を使い切りました（来月1日に戻ります）。" });
+  expect(r.events).toContainEqual({ type: "notice", text: "AIのクレジットがなくなりました（込み分は来月1日に戻ります）。" });
+});
+
+it("falls back to rules with the cap notice when the cap is reached", async () => {
+  const tenant = `cap${++n}`;
+  await account(tenant, { cap: 0 }, 1000);
+  const r = await turn({ kind: "user_message", text: "有給は？" }, [msg([text("never")], "end_turn")], { tenant });
+  expect(r.calls).toHaveLength(0);
+  expect(r.events).toContainEqual({ type: "notice", text: "今月のAIの上限に達しました（来月1日に戻ります）。" });
 });
 
 it("emits a budget alert only to admin roles", async () => {
   for (const [role, expected] of [["staff", false], ["manager", true]] as const) {
     const tenant = `alert${++n}`;
-    await env.DB.prepare("INSERT INTO tenant_budgets VALUES ('shiftnote', ?, 10)").bind(tenant).run();
+    await account(tenant, { allowance: 20 }); // the call costs 18 credits: 90% of the allowance
     const r = await turn({ kind: "user_message", text: "?" }, [msg([text("はい。")], "end_turn", "claude-sonnet-5-5", { input_tokens: 30_000, output_tokens: 0 })], { role, tenant });
-    expect(r.events.some((e) => e.type === "budget" && e.level === 80 && e.upgradeUrl === M.budget_upgrade_url)).toBe(expected);
+    expect(r.events.some((e) => e.type === "budget" && e.kind === "allowance_80" && e.upgradeUrl === M.budget_upgrade_url)).toBe(expected);
   }
 });
 
 it("a non-admin does not use up the admin's alert", async () => {
   const tenant = `alert${++n}`;
-  await env.DB.prepare("INSERT INTO tenant_budgets VALUES ('shiftnote', ?, 10)").bind(tenant).run();
+  await account(tenant, { allowance: 20 });
   await turn({ kind: "user_message", text: "?" }, [msg([text("はい。")], "end_turn", "claude-sonnet-5-5", { input_tokens: 30_000, output_tokens: 0 })], { role: "staff", tenant });
   const r = await turn({ kind: "user_message", text: "?" }, [msg([text("はい。")], "end_turn")], { role: "manager", tenant });
   expect(r.events.some((e) => e.type === "budget")).toBe(true);
@@ -336,16 +361,18 @@ it("a short (Haiku) call is told how many items need attention (design 8.2)", as
   expect(JSON.stringify(r.calls[0].messages)).toContain("[対応が必要なこと] 3件");
 });
 
-it("the budget fallback points to the app's help center when the manifest names one", async () => {
+it("the no-credits fallback points to the app's help center when the manifest names one", async () => {
   const tenant = `helpurl${++n}`;
-  await env.DB.prepare("INSERT OR REPLACE INTO tenant_budgets (app_id, tenant_id, budget_yen) VALUES ('shiftnote', ?, 0)").bind(tenant).run();
+  await account(tenant, { allowance: 0 });
   const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: "manager", exp: 2e9 };
   const events: AgentEvent[] = [];
   await runLiveTurn({
     trigger: { kind: "user_message", text: "使い方は？" }, passport, manifest: { ...M, help_url: "https://help.test/shiftnote" }, app: app(), driver: anthropicDriver(scripted([]).client), env,
     session: { messages: [], notes: [], store: { seq: 0, proposals: new Map() } }, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
   });
-  expect(events.filter((e) => e.type === "text").map((e: any) => e.text).join("")).toContain("https://help.test/shiftnote");
+  const said = events.filter((e) => e.type === "text").map((e: any) => e.text).join("");
+  expect(said).toContain("AIのクレジットがなくなったため、質問にはお答えできません。");
+  expect(said).toContain("https://help.test/shiftnote");
 });
 
 it("a duplicate proposal is not sent again; the AI is told it is already shown", async () => {

@@ -576,14 +576,24 @@
     ui.cardSlot.append(card);
   }
 
-  function budgetNotice(level, upgradeUrl) {
-    const el = addMsg(`今月のAI利用枠の${level}%に達しました。`, "notice");
+  // クレジットの知らせ（会社の管理者だけに、月に1回ずつ届く）。
+  const BUDGET_TEXT = {
+    allowance_80: "今月の込み分の80%を使いました。",
+    allowance_100: "今月の込み分を使い切りました。ここからは追加のクレジットを使います。",
+    no_credits: "AIのクレジットがなくなりました。追加すると、またAIでお答えします。",
+    cap_80: "今月の上限の80%を使いました。",
+    cap_100: "今月の上限に達しました。上限は会社の管理者が変えられます。",
+  };
+  function budgetNotice(kind, upgradeUrl) {
+    const text = BUDGET_TEXT[kind];
+    if (!text) return;
+    const el = addMsg(text, "notice");
     if (upgradeUrl) {
       const a = document.createElement("a");
       a.href = upgradeUrl;
       a.target = "_blank";
       a.rel = "noopener";
-      a.textContent = "利用枠を増やす";
+      a.textContent = "クレジットを追加";
       el.append(a);
     }
   }
@@ -844,7 +854,7 @@
           renderCard();
         }
         if (e.type === "notice" || e.type === "error") addMsg(e.text, "notice");
-        if (e.type === "budget") budgetNotice(e.level, e.upgradeUrl);
+        if (e.type === "budget") budgetNotice(e.kind, e.upgradeUrl);
         if (e.type === "guide") guideToRun = e.guide;
         if (e.type === "replies") {
           clearOldReplies();
