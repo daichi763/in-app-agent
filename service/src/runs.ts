@@ -60,9 +60,10 @@ export const planEnds = (p: RunPlan): number => (p.status === "open" ? p.created
 
 // ---------- reading ----------
 
-type RunRow = { guide_id: string; steps: string; params: string; targets: string; effect: RunEffect; download: number; verified_version: string };
+export type RunRow = { guide_id: string; steps: string; params: string; targets: string; effect: RunEffect; download: number; verified_version: string };
 
-function rowToRun(r: RunRow): RunDef {
+/** A row as a run, or an error when it does not hold together. Only guidance ("none") may have no steps: its reason is all there is. */
+export function rowToRun(r: RunRow): RunDef {
   const run: RunDef = {
     guide_id: r.guide_id,
     steps: JSON.parse(r.steps),
@@ -72,7 +73,7 @@ function rowToRun(r: RunRow): RunDef {
     download: r.download === 1,
     verified_version: r.verified_version,
   };
-  if (!Array.isArray(run.steps) || !run.steps.length || !Array.isArray(run.params) || !Array.isArray(run.targets)) throw new Error("not a list");
+  if (!Array.isArray(run.steps) || (!run.steps.length && run.effect !== "none") || !Array.isArray(run.params) || !Array.isArray(run.targets)) throw new Error("not a list");
   for (const s of run.steps) {
     if (s.do !== "open" && run.targets.find((t) => t.id === s.target)?.page !== s.page) throw new Error(`no place for ${s.target}`);
     if (s.param !== undefined && !run.params.some((p) => p.name === s.param)) throw new Error(`no condition ${s.param}`);
@@ -286,6 +287,8 @@ export function toSelfGuide(plan: RunPlan, run: RunDef, m: Manifest): ClientGuid
 // ---------- the admin screen ----------
 
 export const ASK_MAX = 60;
+/** The reason of a run whose permission learning took away. */
+export const RUN_CHANGED = "新しい版で変わったため、もう一度許可してください。";
 
 export type AdminRun = {
   effect: RunEffect;
@@ -358,6 +361,7 @@ export async function adminRunUpdate(
   const sets: string[] = ["updated_at = ?"];
   const binds: unknown[] = [now];
   if (patch.allowed !== undefined) sets.push("allowed = ?"), binds.push(patch.allowed ? 1 : 0);
+  if (patch.allowed) sets.push("reason = NULLIF(TRIM(REPLACE(COALESCE(reason, ''), ?, '')), '')"), binds.push(RUN_CHANGED);
   if (patch.params) {
     const words = new Map(patch.params.map((x) => [x.name, { ask: x.ask, required: x.required }]));
     sets.push("params = ?"), binds.push(JSON.stringify(run.params.map((p) => ({ ...p, ...words.get(p.name) }))));

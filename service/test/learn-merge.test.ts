@@ -145,3 +145,17 @@ it("alignDraftIds gives a draft the id of the existing guide with the same title
   ]);
   expect(alignDraftIds(d, existing).targets).toEqual(d.targets);
 });
+
+it("a run follows the guide whose id changed, and there is one for each guide", () => {
+  const base: Guide = { id: "ok", title: "題名 ok", phrases: [], steps: [STEP], pages: ["attendance"], status: "approved", status_at: 0, updated_at: 0 };
+  const run = (guide_id: string, name = guide_id) => ({ guide_id, steps: [], params: [], targets: [{ ...NEW, label: name }] });
+  const d = {
+    ...draftOf([dg("new1", { title: "題名 ok" }), dg("new2", { title: "題名 ok" }), dg("fresh")]),
+    runs: [run("new1"), run("new2"), run("fresh"), run("known")],
+    bad_runs: [{ guide_id: "new2", reason: "a" }, { guide_id: "other", reason: "b" }],
+  };
+  const r = alignDraftIds(d, [base]);
+  expect(r.runs!.map((x) => [x.guide_id, x.targets[0].label])).toEqual([["ok", "new1"], ["fresh", "fresh"], ["known", "known"]]);
+  expect(r.bad_runs).toEqual([{ guide_id: "ok", reason: "a" }, { guide_id: "other", reason: "b" }]);
+  expect(alignDraftIds(draftOf([dg("fresh")]), [base])).not.toHaveProperty("runs");
+});

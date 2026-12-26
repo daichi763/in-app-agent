@@ -121,6 +121,8 @@ describe("what is kept of the run", () => {
     const r = classify(SAVE, "作業", trace(SAVE, { last: { writes: 1 } }, { long: ["body"] }), M_RUN);
     expect(r).toEqual({ effect: "change", reason: null, steps: NOTICE.steps, params: NOTICE.params, download: false, warned: false });
     expect(SAVE.params[1]).not.toHaveProperty("long");
+    // Seen anew each time: a field that is one line now is not marked any more.
+    expect(classify({ ...SAVE, params: r.params }, "作業", trace(SAVE, { last: { writes: 1 } }), M_RUN).params).toEqual(SAVE.params);
   });
 });
 

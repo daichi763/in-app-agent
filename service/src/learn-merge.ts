@@ -8,8 +8,13 @@ import type { Draft, DraftGuide } from "./learn-draft";
 export type Box = { x: number; y: number; w: number; h: number };
 export type CheckSource = "approved" | "draft" | "approved_with_draft_places";
 export type CheckItem = { guide_id: string; source: CheckSource; steps: { page: string; path: string | undefined; target: Target }[] };
-export type CheckResult = { ok: true; boxes: Record<string, Box> } | { ok: false; reason: string };
-export type LearnSummary = { kept: number; updated_places: number; broken: number; drafts: number; unverified: number };
+/**
+ * missing: the places that were not there when their page opened, when an earlier press may bring them up and nothing else
+ * was wrong (boxes: the others). unsure: and nothing could be pressed this time, so nobody knows.
+ */
+export type CheckResult = { ok: true; boxes: Record<string, Box> } | { ok: false; reason: string; missing?: Target[]; boxes?: Record<string, Box>; unsure?: true };
+/** runs…: only for an app that lets Mimo operate its screens. */
+export type LearnSummary = { kept: number; updated_places: number; broken: number; drafts: number; unverified: number; runs?: number; runs_none?: number; runs_lost?: number };
 
 export const REPLACED_NOTE = "前の手順は新しい版で通らなかったため、直した下書きです。";
 const UNCHECKED = "確かめられませんでした。";
@@ -125,6 +130,10 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
       stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, note = NULL, status_at = ? WHERE app_id = ? AND id = ?").bind(version, now, appId, g.id));
       continue;
     }
+    if (asIs.unsure) {
+      g.steps.forEach((s) => keep.add(s.target)); // left as it is
+      continue;
+    }
     summary.broken++;
     const dg = draftGuides.get(g.id);
     const fixed = dg ? result(g.id, "draft") : null;
@@ -182,11 +191,18 @@ export function alignDraftIds(draft: Draft, existing: Guide[]): Draft {
   for (const g of existing) if (!byTitle.has(norm(g.title))) byTitle.set(norm(g.title), g.id);
   const seen = new Set<string>();
   const guides: Draft["guides"] = [];
+  const taken = new Map<string, string>(); // the draft's id → the id it takes
   for (const g of draft.guides) {
     const id = ids.has(g.id) ? g.id : (byTitle.get(norm(g.title)) ?? g.id);
+    taken.set(g.id, id);
     if (seen.has(id)) continue;
     seen.add(id);
     guides.push(id === g.id ? g : { ...g, id });
   }
-  return { ...draft, guides };
+  // The runs go with their guides, one for each.
+  const follow = <T extends { guide_id: string }>(xs: T[]): T[] => {
+    const had = new Set<string>();
+    return xs.map((x) => ({ ...x, guide_id: taken.get(x.guide_id) ?? x.guide_id })).filter((x) => !had.has(x.guide_id) && had.add(x.guide_id));
+  };
+  return { ...draft, guides, ...(draft.runs && { runs: follow(draft.runs) }), ...(draft.bad_runs && { bad_runs: follow(draft.bad_runs) }) };
 }

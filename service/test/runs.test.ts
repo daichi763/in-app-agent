@@ -68,11 +68,11 @@ describe("which runs are offered", () => {
 
   it("leaves out a run it cannot read, and says so in the log", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    for (const steps of ["{", "{}", JSON.stringify([{ page: "reports", target: "reports.nothing", say: "", do: "click" }])]) {
+    for (const steps of ["{", "{}", "[]", JSON.stringify([{ page: "reports", target: "reports.nothing", say: "", do: "click" }])]) {
       await putRun({ steps });
       expect(await load(), steps).toEqual({ guide: true, run: undefined });
     }
-    expect(err).toHaveBeenCalledTimes(3);
+    expect(err).toHaveBeenCalledTimes(4);
     err.mockRestore();
   });
 });

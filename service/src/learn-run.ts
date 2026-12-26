@@ -143,7 +143,8 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
         const { port: p } = await openChecked();
         const results = { ...state.results };
         let i = state.check ?? 0;
-        for (const end = Math.min(checks.length, i + CHECKS_PER_STAGE); i < end; i++) results[checkKey(checks[i].guide_id, checks[i].source)] = await checkOne(p, checks[i]);
+        const pressing = state.manifest!.allow_run === true;
+        for (const end = Math.min(checks.length, i + CHECKS_PER_STAGE); i < end; i++) results[checkKey(checks[i].guide_id, checks[i].source)] = await checkOne(p, checks[i], pressing);
         state.results = results;
         state.check = i;
       }
@@ -232,18 +233,29 @@ async function existingGuides(env: Env, appId: string): Promise<{ guides: Guide[
   return { guides, targets };
 }
 
-async function checkOne(port: LearnPort, item: CheckItem): Promise<CheckResult> {
+/** pressing: the replays that follow may still reach a place that is not there when its page opens. */
+async function checkOne(port: LearnPort, item: CheckItem, pressing: boolean): Promise<CheckResult> {
   const boxes: Record<string, Box> = {};
+  const missing: Target[] = [];
+  let reason = "";
   for (const [i, s] of item.steps.entries()) {
+    const no = (why: string): CheckResult => ({ ok: false, reason: reason || `${i + 1} 番目の段: ${why}` });
     // Without an address the browser would look at whatever screen is open: never call that a pass.
-    if (!s.path) return { ok: false, reason: `${i + 1} 番目の段: 画面のアドレスがないため確かめられません` };
+    if (!s.path) return no("画面のアドレスがないため確かめられません");
     const [found] = await port.check(s.path, [s.target]);
     const n = found?.n ?? 0;
-    if (n === 0) return { ok: false, reason: `${i + 1} 番目の段: 場所が見つかりません` };
-    if (s.target.kind === "one" && n > 1) return { ok: false, reason: `${i + 1} 番目の段: 場所が1つに絞れません` };
+    if (n === 0) {
+      const gone = no("場所が見つかりません") as { ok: false; reason: string };
+      // Before the first step on its page nothing was pressed there that could bring it up.
+      if (!pressing || item.steps.findIndex((x) => x.page === s.page) === i) return gone;
+      reason = gone.reason;
+      missing.push(s.target);
+      continue;
+    }
+    if (s.target.kind === "one" && n > 1) return no("場所が1つに絞れません");
     if (found.box) boxes[s.target.id] = found.box;
   }
-  return { ok: true, boxes };
+  return reason ? { ok: false, reason, missing, boxes } : { ok: true, boxes };
 }
 
 function base64(bytes: Uint8Array): string {

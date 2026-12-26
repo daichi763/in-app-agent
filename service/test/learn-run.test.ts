@@ -20,7 +20,7 @@ const passportFor = (tenant_id: string, user_id = "learner") =>
   signPassport({ app_id: "shiftnote", tenant_id, user_id, name: "学習用", role: "manager", exp: Math.floor(Date.now() / 1000) + 600 }, "test-shiftnote-secret");
 
 type Log = { opens: number; closes: number; scans: string[]; checks: number; drafts: number; manifests: number };
-function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted>; openFails?: boolean; manifest?: Manifest } = {}) {
+function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted>; openFails?: boolean; manifest?: Manifest; places?: (name: string) => number } = {}) {
   const log: Log = { opens: 0, closes: 0, scans: [], checks: 0, drafts: 0, manifests: 0 };
   let scanCalls = 0;
   const port = (): LearnPort => ({
@@ -37,7 +37,10 @@ function deps(over: { passport?: (open: number) => Promise<string>; scanFails?: 
     },
     async check(_path, targets) {
       log.checks++;
-      return targets.map(() => ({ n: 1, box: { x: 1, y: 2, w: 3, h: 4 } }));
+      return targets.map((t) => {
+        const n = over.places?.(t.locator.name ?? "") ?? 1;
+        return { n, box: n ? { x: 1, y: 2, w: 3, h: 4 } : null };
+      });
     },
     async close() {
       log.closes++;
@@ -284,4 +287,45 @@ it("a draft of a guide that already exists, under a new id, does not become a se
   expect(text).toContain("- approve0: 承認する");
   const rows = await env.DB.prepare("SELECT id, status, verified_version FROM guides ORDER BY id").all();
   expect(rows.results).toEqual([{ id: "approve0", status: "approved", verified_version: "v7" }]);
+});
+
+// ---------- places only a press brings up ----------
+
+/** A guide on two pages: a button that opens a dialog, the dialog's field and button, then another page. */
+const DIALOG: Draft = (() => {
+  const place = (page: string, name: string) => ({ id: `${page}.${name}`, page, label: name, description: "", kind: "one" as const, locator: { role: "button" as const, name } });
+  const targets = [place("attendance", "open"), place("attendance", "field"), place("attendance", "save"), place("shifts", "list")];
+  return { targets, guides: [{ id: "dialog", title: "小窓", phrases: [], related_action: null, steps: targets.map((t) => ({ page: t.page, target: t.id, say: "押します", advance: "click" as const })) }] };
+})();
+/** The results of the checks, as the run keeps them before it saves. */
+async function checked(manifest: Manifest, counts: Record<string, number>) {
+  await queue();
+  const { d, log } = deps({ manifest, places: (name) => counts[name] ?? 1, draft: async () => ({ draft: DIALOG, usage: [], model: "claude-opus-5-5" }) });
+  for (let i = 0; i < 30; i++) {
+    await learnStep(E, d, "shiftnote");
+    const state = JSON.parse((await env.DB.prepare("SELECT state FROM learn_runs ORDER BY id DESC LIMIT 1").first<string>("state")) ?? "null");
+    if (state?.results && Object.keys(state.results).length) return { result: state.results["dialog:draft"], checks: log.checks };
+  }
+  throw new Error("nothing was checked");
+}
+const AGREED: Manifest = { ...MAN, allow_run: true };
+const BOX1 = { x: 1, y: 2, w: 3, h: 4 };
+
+it("a check names every place it did not see, and keeps the others", async () => {
+  expect((await checked(AGREED, { field: 0, save: 0 })).result).toEqual({
+    ok: false,
+    reason: "2 番目の段: 場所が見つかりません",
+    missing: [DIALOG.targets[1], DIALOG.targets[2]],
+    boxes: { "attendance.open": BOX1, "shifts.list": BOX1 },
+  });
+});
+
+it("a place missing as soon as its page opens, or one that fails otherwise, is not left to a press", async () => {
+  expect((await checked(AGREED, { open: 0, field: 0 })).result).toEqual({ ok: false, reason: "1 番目の段: 場所が見つかりません" });
+  expect((await checked(AGREED, { field: 0, list: 0 })).result).toEqual({ ok: false, reason: "2 番目の段: 場所が見つかりません" });
+  expect((await checked(AGREED, { field: 0, save: 2 })).result).toEqual({ ok: false, reason: "2 番目の段: 場所が見つかりません" });
+});
+
+it("an app that did not agree is checked as before: the first place not seen ends it", async () => {
+  expect(await checked(MAN, { field: 0 })).toEqual({ result: { ok: false, reason: "2 番目の段: 場所が見つかりません" }, checks: 2 });
 });

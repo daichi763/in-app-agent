@@ -47,7 +47,7 @@ export function classify(run: RunDraft, title: string, t: ReplayTrace, m: Manife
   const out = {
     // A window opened by a script may be stopped by the browser: the user presses there.
     steps: run.steps.map((s, i): RunStep => (t.steps[i]?.popup ? { ...s, do: "user" } : s)),
-    params: run.params.map((p): GuideParam => (t.long.includes(p.name) ? { ...p, long: true } : p)),
+    params: run.params.map(({ long: _, ...p }): GuideParam => (t.long.includes(p.name) ? { ...p, long: true } : p)),
     download: t.steps.at(-1)?.download ?? false,
     warned: false,
   };
