@@ -1,10 +1,11 @@
 // The draft of "doing it for the user" (runs): what the AI is asked for, and how its answer is checked.
-// A wrong run is set aside with its reason and never spoils the guides. Whether a run changes anything
-// is not asked here: learning sees that for itself (run-effect.ts).
+// A wrong run is set aside and never spoils the guides. Its reason never goes back to the AI: the operator reads it on the
+// admin page, so it uses the words of that page. Whether a run changes anything is not asked here: learning sees that for
+// itself (run-effect.ts).
 import type { Manifest } from "./contract";
 import { GUIDE_LIMITS, type Role, type Target } from "./guides";
 import type { ScanItem } from "./learn-draft";
-import type { GuideParam, RunStep } from "./runs";
+import { KIND_WORDS, type GuideParam, type RunStep } from "./runs";
 import { isPrivateLabel } from "./sensitive";
 
 export type RunDraft = { guide_id: string; steps: RunStep[]; params: GuideParam[]; targets: Target[] };
@@ -25,26 +26,31 @@ const FITS: Record<string, Partial<Record<Role, string[]>>> = {
   select: { combobox: ["choice"] },
   check: { checkbox: ["bool"] },
 };
+const ROLE_WORDS: Record<Role, string> = { button: "ボタン", link: "リンク", textbox: "文字を入れる欄", checkbox: "印を付ける欄", combobox: "選ぶ欄", date: "日付の欄" };
+const CANNOT: Record<string, string> = { click: "押して進めません", fill: "文字や日付を入れられません", select: "候補から選べません", check: "印を付けられません" };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown, max: number): v is string => typeof v === "string" && !!v.trim() && [...v].length <= max;
+/** What a step should have named: it named nothing, or something that is not there. */
+const absent = (what: string, v: unknown) => (typeof v === "string" && v.trim() ? `${what}「${v}」がありません。` : `${what}が決まっていません。`);
 
 function checkParams(raw: unknown[]): GuideParam[] | string {
-  if (raw.length > RUN_LIMITS.params) return `条件は${RUN_LIMITS.params}つまでにしてください。`;
+  if (raw.length > RUN_LIMITS.params) return `利用者に聞くことが${raw.length}個あります（${RUN_LIMITS.params}個まで）。`;
   const out: GuideParam[] = [];
-  for (const p of raw) {
-    if (!isObj(p)) return "条件の形が違います。";
+  for (const [i, p] of raw.entries()) {
+    if (!isObj(p)) return `利用者に聞くことの${i + 1}つ目が読めませんでした。`;
     const { name, label, kind, required, ask, choices } = p;
+    const q = str(label, RUN_LIMITS.label) ? `利用者に聞くこと「${label}」` : `利用者に聞くことの${i + 1}つ目`;
     // A name every object already has ("constructor") would read as a value that is always there.
-    if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,29}$/.test(name) || name in {}) return `条件の名前「${String(name)}」は使えません。英小文字で始まる英小文字・数字・_ にしてください。`;
-    if (out.some((x) => x.name === name)) return `条件「${name}」が重複しています。`;
-    if (!str(label, RUN_LIMITS.label)) return `条件「${name}」の名前（label）は1〜${RUN_LIMITS.label}文字にしてください。`;
-    if (typeof kind !== "string" || !KINDS.includes(kind)) return `条件「${name}」の kind「${String(kind)}」はありません。${KINDS.join("・")} のどれかにしてください。`;
-    if (typeof required !== "boolean") return `条件「${name}」の required は true か false にしてください。`;
-    if (!str(ask, RUN_LIMITS.ask)) return `条件「${name}」の聞き方（ask）は1〜${RUN_LIMITS.ask}文字にしてください。`;
+    if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,29}$/.test(name) || name in {}) return `${q}に、使えない名前が付いています。`;
+    if (out.some((x) => x.name === name)) return `${q}が、ほかの聞くことと重なっています。`;
+    if (!str(label, RUN_LIMITS.label)) return `${q}の名前が、空か${RUN_LIMITS.label}文字を超えています。`;
+    if (typeof kind !== "string" || !KINDS.includes(kind)) return `${q}の種類が決まっていません。`;
+    if (typeof required !== "boolean") return `${q}を、必ず聞くかどうかが決まっていません。`;
+    if (!str(ask, RUN_LIMITS.ask)) return `${q}の聞き方が、空か${RUN_LIMITS.ask}文字を超えています。`;
     const param: GuideParam = { name, label, kind: kind as GuideParam["kind"], required, ask };
     if (kind === "choice" && choices !== undefined) {
-      if (!Array.isArray(choices) || choices.length > RUN_LIMITS.choices || !choices.every((c) => str(c, 60))) return `条件「${name}」の候補（choices）は${RUN_LIMITS.choices}個まで、それぞれ60文字までの文字にしてください。`;
+      if (!Array.isArray(choices) || choices.length > RUN_LIMITS.choices || !choices.every((c) => str(c, 60))) return `${q}の候補が正しくありません（${RUN_LIMITS.choices}個まで、それぞれ60文字まで）。`;
       if (choices.length) param.choices = choices as string[];
     }
     out.push(param);
@@ -53,29 +59,31 @@ function checkParams(raw: unknown[]): GuideParam[] | string {
 }
 
 function checkRun(raw: Record<string, unknown>, targets: Map<string, Target>, m: Manifest): Omit<RunDraft, "guide_id"> | string {
-  if (!Array.isArray(raw.steps) || !Array.isArray(raw.params)) return "段か条件の形が違います。";
+  if (!Array.isArray(raw.steps) || !Array.isArray(raw.params)) return "下書きの形が読めませんでした。";
   const params = checkParams(raw.params);
   if (typeof params === "string") return params;
-  if (!raw.steps.length || raw.steps.length > RUN_LIMITS.steps) return `段は1〜${RUN_LIMITS.steps}個にしてください。`;
+  if (!raw.steps.length) return "段が1つもありません。";
+  if (raw.steps.length > RUN_LIMITS.steps) return `段が${raw.steps.length}個あります（${RUN_LIMITS.steps}個まで）。`;
 
   const steps: RunStep[] = [];
   const used = new Map<string, Target>();
   const taken = new Set<string>(); // conditions and fields a step already works on
   const dropped = new Set<string>(); // conditions that became the user's own step
   for (const [i, s] of (raw.steps as unknown[]).entries()) {
-    const at = `${i + 1}番目の段: `;
-    if (!isObj(s)) return `${at}形が違います。`;
+    const at = `${i + 1} 番目の段: `;
+    if (!isObj(s)) return `${at}読めませんでした。`;
     const page = m.pages.find((p) => p.id === s.page);
-    if (!page) return `${at}画面「${String(s.page)}」はマニフェストにありません。`;
-    if (typeof s.do !== "string" || !DOS.includes(s.do)) return `${at}do「${String(s.do)}」はありません。${DOS.join("・")} のどれかにしてください。`;
+    if (!page) return `${at}${absent("画面", s.page)}`;
+    if (typeof s.do !== "string") return `${at}何をする段かが決まっていません。`;
+    if (!DOS.includes(s.do)) return `${at}「${s.do}」という操作はできません。`;
     if (s.do === "open") {
       steps.push({ page: page.id, target: "", say: "", do: "open" });
       continue;
     }
     const t = typeof s.target === "string" ? targets.get(s.target) : undefined;
-    if (!t) return `${at}場所「${String(s.target)}」が targets にありません。`;
-    if (t.page !== page.id) return `${at}場所「${t.id}」は別の画面（${t.page}）にあります。`;
-    if (!str(s.say, GUIDE_LIMITS.say)) return `${at}一言（say）は1〜${GUIDE_LIMITS.say}文字にしてください。`;
+    if (!t) return `${at}${absent("操作する場所", s.target)}`;
+    if (t.page !== page.id) return `${at}場所「${t.label}」は別の画面（${m.pages.find((p) => p.id === t.page)?.name ?? t.page}）にあります。`;
+    if (!str(s.say, GUIDE_LIMITS.say)) return `${at}吹き出しの一言が、空か${GUIDE_LIMITS.say}文字を超えています。`;
     used.set(t.id, t);
     const step: RunStep = { page: page.id, target: t.id, say: s.say, do: s.do as RunStep["do"] };
     if (s.do === "user") {
@@ -86,15 +94,15 @@ function checkRun(raw: Record<string, unknown>, targets: Map<string, Target>, m:
 
     // Mimo works only on a place it can name exactly.
     const { role, name } = t.locator;
-    if (!role || !name) return `${at}場所「${t.id}」の見つけ方に role と name を入れてください。`;
+    if (!role || !name) return `${at}場所「${t.label}」を、ミモが名前で見分けられません。`;
     const kinds = FITS[s.do][role];
-    if (!kinds) return `${at}場所「${t.id}」（${role}）では ${s.do} はできません。`;
+    if (!kinds) return `${at}場所「${t.label}」は${ROLE_WORDS[role]}なので、${CANNOT[s.do]}。`;
     let own = t.kind === "scope"; // which row: the user chooses
     if (s.do !== "click") {
       const p = params.find((x) => x.name === s.param);
-      if (!p) return s.param === undefined ? `${at}入れる条件（param）がありません。` : `${at}条件「${String(s.param)}」が params にありません。`;
-      if (!kinds.includes(p.kind)) return `${at}条件「${p.name}」の種類（${p.kind}）が、場所「${t.id}」（${role}）に合いません。`;
-      for (const [key, word] of [[`param:${p.name}`, `条件「${p.name}」`], [`target:${t.id}`, `場所「${t.id}」`]]) {
+      if (!p) return `${at}${absent("利用者に聞くこと", s.param)}`;
+      if (!kinds.includes(p.kind)) return `${at}利用者に聞くこと「${p.label}」（${KIND_WORDS[p.kind]}）は、場所「${t.label}」（${ROLE_WORDS[role]}）に入れられません。`;
+      for (const [key, word] of [[`param:${p.name}`, `利用者に聞くこと「${p.label}」`], [`target:${t.id}`, `場所「${t.label}」`]]) {
         if (taken.has(key)) return `${at}${word}を2回使っています。`;
         taken.add(key);
       }
@@ -104,11 +112,11 @@ function checkRun(raw: Record<string, unknown>, targets: Map<string, Target>, m:
     }
     steps.push(own ? { ...step, do: "user" } : step);
   }
-  if (!["click", "user"].includes(String((raw.steps.at(-1) as Record<string, unknown>).do))) return "最後の段は、作業を終えるボタン（click か user）にしてください。";
+  if (!["click", "user"].includes(String((raw.steps.at(-1) as Record<string, unknown>).do))) return "最後の段が、作業を終えるボタンになっていません。";
   const filled = new Set(steps.map((s) => s.param));
   const left = params.filter((p) => filled.has(p.name) || !dropped.has(p.name));
   const idle = left.find((p) => !filled.has(p.name));
-  if (idle) return `条件「${idle.name}」を使う段がありません。`;
+  if (idle) return `利用者に聞くこと「${idle.label}」を使う段がありません。`;
   return { steps, params: left, targets: [...used.values()] };
 }
 
@@ -126,7 +134,7 @@ export function validateRuns(raw: unknown, targets: Map<string, Target>, guideId
         : runs.length >= RUN_LIMITS.runs
           ? `「代わりに操作」は${RUN_LIMITS.runs}件までです。`
           : checkRun(r, targets, m);
-    if (typeof checked === "string") bad_runs.push({ guide_id, reason: checked });
+    if (typeof checked === "string") bad_runs.push({ guide_id, reason: `AI の下書きに誤りがありました。${checked}学び直すと直ることがあります。` });
     else runs.push({ guide_id, ...checked });
   }
   return { runs, bad_runs };

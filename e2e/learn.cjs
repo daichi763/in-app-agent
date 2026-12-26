@@ -158,7 +158,7 @@ async function main() {
       after = await demo();
       console.log(`    （学習にかかった時間: ${Math.round((Date.now() - began) / 1000)} 秒）`);
       expect(done.includes("2026-12-25.1") && done.includes("手動"), `版ときっかけ: ${done}`);
-      expect(done.includes("（使い続け 4・下書き 4・確かめられなかった下書き 1・代わりに操作できる手順 2・案内だけの手順 1）"), `結果: ${done}`);
+      expect(done.includes("（使い続け 4・下書き 4・確かめられなかった下書き 1・代わりに操作できる手順 2・案内だけの手順 2）"), `結果: ${done}`);
       expect(stages.has("押すと出る場所を見ています"), `学習中の言葉: ${[...stages].join("、")}`);
       expect(!(await admin.locator("#learn-start").isDisabled()), "終わったのに［学習する］が押せない");
       // The learning browser opens the app's screens without the Mimo widget (no greeting, no character in the shots).
@@ -236,6 +236,8 @@ async function main() {
         ["（学習）日報を CSV で書き出す", "データは変わりません"],
         ["（学習）お知らせを作る", "最後に変わります: ［保存する］"],
         ["（学習）お知らせを消す", "案内だけ（大切な操作です）"],
+        // AI の下書きに場所がない。理由は、運営者が読んで分かる言葉で出す
+        ["（学習）日報のリマインドを送る", "案内だけ（AI の下書きに誤りがありました。1 番目の段: 操作する場所が決まっていません。学び直すと直ることがあります。）"],
       ]) {
         await openGuide(title);
         const got = await admin.locator("#run-effect").innerText();

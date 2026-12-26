@@ -81,6 +81,13 @@
         { "page": "notices", "target": "learned.notices.delete", "say": "消したい行の［削除］を押します", "do": "click" }
       ],
       "params": []
+    },
+    {
+      "guide_id": "learned_remind",
+      "steps": [
+        { "page": "reports", "say": "未提出の人の行の［リマインド］を押します", "do": "click" }
+      ],
+      "params": []
     }
   ]
 }
