@@ -1,10 +1,11 @@
 // ダッシュボード側。データの表示だけを担当する。
 // ミモ（index.html の mimo.v1.js）とは window のイベント2つでつながる。
 
-const PAGE_TITLES = { dashboard: "ダッシュボード", attendance: "勤怠", shifts: "シフト", reports: "日報", employees: "従業員" };
+const PAGE_TITLES = { dashboard: "ダッシュボード", attendance: "勤怠", shifts: "シフト", reports: "日報", notices: "お知らせ", employees: "従業員" };
 const view = document.getElementById("view");
 let state = null;
 let query = ""; // 従業員の検索欄（画面の中だけで絞る）
+let period = null; // 日報の期間と部署 { from, to, dept }。描き直しても残す
 let page = location.hash.slice(1) || "dashboard";
 if (!PAGE_TITLES[page]) page = "dashboard";
 
@@ -13,9 +14,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 // 画面の中の操作ボタン。押す処理はここ1つだけ（描き直しても増やさないよう、render の外で一度だけ付ける）。
 view.addEventListener("click", async (e) => {
-  const b = e.target.closest("button[data-act]");
+  const b = e.target.closest("button");
   if (!b || b.disabled) return;
+  if ("csv" in b.dataset) return downloadCsv();
+  if ("noticeNew" in b.dataset) return openNotice();
+  if (b.dataset.noticeDelete && !confirm("このお知らせを削除しますか？")) return;
   b.disabled = true;
+  if (b.dataset.noticeDelete) {
+    await fetch(`/api/notices/${b.dataset.noticeDelete}/delete`, { method: "POST" });
+    return refresh();
+  }
   const ids = b.dataset.ids.split(",");
   const params =
     b.dataset.act === "contact_shift_candidates" ? { shift_id: b.dataset.shift, employee_ids: ids }
@@ -25,6 +33,7 @@ view.addEventListener("click", async (e) => {
   await refresh();
 });
 view.addEventListener("input", (e) => {
+  if (e.target.dataset.period) period[e.target.dataset.period] = e.target.value;
   if (e.target.matches('input[type="search"]')) {
     query = e.target.value.trim();
     view.querySelectorAll("tr[data-name]").forEach((tr) => (tr.hidden = !!query && !tr.dataset.name.includes(query)));
@@ -45,6 +54,65 @@ function render(prevKpis) {
       if (prevKpis[key] !== state.kpis[key]) view.querySelector(`[data-kpi-card="${key}"] .kpi-value`)?.classList.add("changed");
     }
   }
+}
+
+function downloadCsv() {
+  const bad = !period.from ? "from" : !period.to || period.to < period.from ? "to" : "";
+  view.querySelectorAll("[data-period]").forEach((el) => el.toggleAttribute("aria-invalid", false));
+  if (bad) {
+    const field = view.querySelector(`[data-period="${bad}"]`);
+    field.setAttribute("aria-invalid", "true");
+    return field.focus();
+  }
+  const a = document.createElement("a");
+  a.href = `/api/reports.csv?${new URLSearchParams(period)}`;
+  a.download = "";
+  a.click();
+}
+
+// お知らせを作る小窓。#view の外に置くので、ほかの出来事で一覧を描き直しても、入れかけの文は消えない。
+const closeNotice = () => document.querySelector(".modal")?.remove();
+function openNotice() {
+  closeNotice();
+  const modal = document.createElement("div");
+  modal.className = "modal";
+  modal.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="notice-heading">
+    <h2 id="notice-heading">お知らせを作る</h2>
+    <form novalidate>
+      <label for="notice-title">題名</label><input id="notice-title" name="title" type="text" maxlength="100">
+      <label for="notice-body">本文</label><textarea id="notice-body" name="body" rows="5"></textarea>
+      <label for="notice-scope">公開範囲</label><select id="notice-scope" name="scope"><option>全員</option><option>店長だけ</option></select>
+      <p class="dialog-error" role="alert"></p>
+      <div class="dialog-buttons"><button class="op ghost" type="button">閉じる</button><button class="op" type="submit">保存する</button></div>
+    </form></div>`;
+  const form = modal.querySelector("form");
+  const save = modal.querySelector("[type=submit]");
+  const error = modal.querySelector(".dialog-error");
+  modal.querySelector("[type=button]").addEventListener("click", closeNotice);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    error.textContent = "";
+    try {
+      const r = await fetch("/api/notices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      const { ok, fields = [] } = await r.json();
+      if (ok) {
+        closeNotice();
+        return await refresh();
+      }
+      for (const el of form.querySelectorAll("[name]")) {
+        if (fields.includes(el.name)) el.setAttribute("aria-invalid", "true");
+        else el.removeAttribute("aria-invalid");
+      }
+      error.textContent = "赤い枠の欄を入れてください。";
+    } catch {
+      error.textContent = "保存できませんでした。";
+    } finally {
+      save.disabled = false;
+    }
+  });
+  document.body.append(modal);
+  modal.querySelector("input").focus();
 }
 
 const PAGES = {
@@ -99,10 +167,25 @@ const PAGES = {
     </table></div>`;
   },
   reports() {
-    return `<p class="page-note">本日の日報</p><div class="card"><table>
+    period ??= { from: state.today, to: state.today, dept: "" };
+    const dept = (value, label) => `<option value="${value}"${period.dept === value ? " selected" : ""}>${label}</option>`;
+    return `<div class="filters">
+        <div><label for="report-from">期間のはじめ</label><input id="report-from" type="date" data-period="from" value="${esc(period.from)}"></div>
+        <div><label for="report-to">期間のおわり</label><input id="report-to" type="date" data-period="to" value="${esc(period.to)}"></div>
+        <div><label for="report-dept">部署</label><select id="report-dept" data-period="dept">${dept("", "すべて")}${dept("フロア", "フロア")}${dept("キッチン", "キッチン")}</select></div>
+        <button class="op" type="button" data-csv>CSV を書き出す</button>
+      </div>
+      <p class="page-note">本日の日報</p><div class="card"><table>
       <tr><th>従業員</th><th>状態</th><th>操作</th></tr>
       ${state.reports.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.submitted ? '<span class="tag done">提出済み</span>' : `<span class="tag pending">未提出</span> ${r.reminded ? '<span class="tag">リマインド済み</span>' : ""}`}</td>
         <td class="ops">${r.submitted ? "" : `<button class="op" data-act="send_report_reminders" data-ids="${esc(r.employeeId)}">リマインド</button>`}</td></tr>`).join("")}
+    </table></div>`;
+  },
+  notices() {
+    return `<div class="filters"><button class="op" type="button" data-notice-new>お知らせを作る</button></div>
+      <div class="card"><table><tr><th>題名</th><th>公開範囲</th><th>日時</th><th>操作</th></tr>
+      ${state.notices.map((n) => `<tr><td>${esc(n.title)}</td><td>${esc(n.scope)}</td><td>${esc(n.at)}</td>
+        <td class="ops"><button class="op ghost" type="button" data-notice-delete="${esc(n.id)}">削除</button></td></tr>`).join("")}
     </table></div>`;
   },
   employees() {
@@ -143,6 +226,7 @@ async function refresh() {
 function go(p) {
   if (!PAGE_TITLES[p] || p === page) return;
   page = p;
+  closeNotice();
   history.replaceState(null, "", `#${p}`);
   render();
   view.firstElementChild?.classList.add("focus-flash");

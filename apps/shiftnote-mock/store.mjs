@@ -11,15 +11,15 @@ function initialState() {
     company: "株式会社サンプル商事 渋谷店",
     user: { id: "u0", name: "森", role: "店舗マネージャー" },
     employees: [
-      { id: "e1", name: "山田 太郎", role: "正社員", skills: ["レジ", "発注"] },
-      { id: "e2", name: "佐藤 花子", role: "正社員", skills: ["レジ", "棚卸し"] },
-      { id: "e3", name: "田中 一郎", role: "アルバイト", skills: ["レジ", "品出し"] },
-      { id: "e4", name: "鈴木 美咲", role: "アルバイト", skills: ["レジ"] },
-      { id: "e5", name: "高橋 健", role: "アルバイト", skills: ["品出し"] },
-      { id: "e6", name: "伊藤 さくら", role: "アルバイト", skills: ["レジ", "品出し"] },
-      { id: "e7", name: "渡辺 翔", role: "アルバイト", skills: ["品出し"] },
-      { id: "e8", name: "中村 優", role: "正社員", skills: ["レジ", "発注", "棚卸し"] },
-      { id: "e9", name: "小林 誠", role: "正社員", skills: ["発注"] },
+      { id: "e1", name: "山田 太郎", role: "正社員", dept: "フロア", skills: ["レジ", "発注"] },
+      { id: "e2", name: "佐藤 花子", role: "正社員", dept: "フロア", skills: ["レジ", "棚卸し"] },
+      { id: "e3", name: "田中 一郎", role: "アルバイト", dept: "フロア", skills: ["レジ", "品出し"] },
+      { id: "e4", name: "鈴木 美咲", role: "アルバイト", dept: "フロア", skills: ["レジ"] },
+      { id: "e5", name: "高橋 健", role: "アルバイト", dept: "キッチン", skills: ["品出し"] },
+      { id: "e6", name: "伊藤 さくら", role: "アルバイト", dept: "フロア", skills: ["レジ", "品出し"] },
+      { id: "e7", name: "渡辺 翔", role: "アルバイト", dept: "キッチン", skills: ["品出し"] },
+      { id: "e8", name: "中村 優", role: "正社員", dept: "キッチン", skills: ["レジ", "発注", "棚卸し"] },
+      { id: "e9", name: "小林 誠", role: "正社員", dept: "キッチン", skills: ["発注"] },
     ],
     timeCorrections: [
       {
@@ -64,7 +64,11 @@ function initialState() {
       { employeeId: "e9", expiringDays: 5, expiresOn: "2026-12-31" },
     ],
     attendance: { rate: 94.1, weeklyHours: [312, 298, 305, 321, 296, 288, 309] },
-    notices: [],
+    notices: [
+      { id: "n2", title: "年末年始の営業時間", body: "12月31日は18時で閉店します。1月1日は休業です。", scope: "全員", at: "12/14 18:20" },
+      { id: "n1", title: "レジの締め方の変更", body: "12月20日から、締めの確認を二人で行います。", scope: "店長だけ", at: "12/10 09:05" },
+    ],
+    messages: [], // 従業員への個別の連絡
     activity: [
       { at: "08:10", text: "伊藤 さくらさんから欠勤連絡（12/16 早番）" },
       { at: "昨日 21:05", text: "佐藤 花子さんが打刻修正を申請" },
@@ -117,7 +121,49 @@ export function viewState() {
       reminded: state.dailyReports.reminded.includes(id),
     })),
     employees: state.employees,
+    notices: state.notices,
   };
+}
+
+// --- 画面だけで使うもの（ミモの窓口には出さない） ---
+const DEPTS = ["フロア", "キッチン"];
+const SCOPES = ["全員", "店長だけ"];
+function isDate(v) {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const t = Date.parse(`${v}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v;
+}
+
+/** 日報の CSV。期間か部署が正しくなければ null。日ごとの記録は持たないので、今日を含まない期間は全員が提出済みとする。 */
+export function reportsCsv({ from, to, dept }) {
+  if (!isDate(from) || !isDate(to) || from > to || (dept && !DEPTS.includes(dept))) return null;
+  const today = from <= TODAY && TODAY <= to;
+  const rows = state.dailyReports.expected
+    .filter((id) => !dept || emp(id).dept === dept)
+    .map((id) => [empName(id), today && !state.dailyReports.submitted.includes(id) ? "未提出" : "提出済み"]);
+  return [["期間", from, to, dept || "すべて"], ["従業員", "状態"], ...rows].map((r) => `${r.join(",")}\r\n`).join("");
+}
+
+/** お知らせを1件足す。足りない欄があれば何もせず、その名前を返す。 */
+export function createNotice(input) {
+  const text = (v) => (typeof v === "string" ? v.trim() : "");
+  const [title, body, scope] = [text(input.title), text(input.body), input.scope];
+  const fields = [];
+  if (!title || title.length > 100) fields.push("title");
+  if (!body || body.length > 2000) fields.push("body");
+  if (!SCOPES.includes(scope)) fields.push("scope");
+  if (fields.length) return { ok: false, fields };
+  state.notices.unshift({ id: `n${++seq}`, title, body, scope, at: nowLabel() });
+  log(`お知らせ「${title}」を作成`);
+  return { ok: true };
+}
+
+export function deleteNotice(id) {
+  const n = state.notices.find((x) => x.id === id);
+  if (!n) return false;
+  state.notices = state.notices.filter((x) => x !== n);
+  log(`お知らせ「${n.title}」を削除`);
+  return true;
 }
 
 // --- 読み取りツール（エージェントが自分で呼ぶ） ---
@@ -190,7 +236,7 @@ export function executeAction(a) {
       const ids = a.employee_ids.filter((id) => emp(id));
       if (!ids.length) return { ok: false, message: "送信先が見つかりませんでした。" };
       const names = ids.map((id) => `${empName(id)}さん`).join("・");
-      state.notices.push({ to: ids.map(empName), message: a.message, at: nowLabel() });
+      state.messages.push({ to: ids.map(empName), message: a.message, at: nowLabel() });
       log(`${names}にお知らせを送信`);
       return { ok: true, message: `${names}にお知らせを送りました：「${a.message}」` };
     }

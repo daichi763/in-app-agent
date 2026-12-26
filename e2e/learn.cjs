@@ -126,7 +126,7 @@ async function main() {
       await admin.locator("#message", { hasText: "学習を始めました" }).waitFor({ timeout: 5000 });
       expect(await admin.locator("#learn-start").isDisabled(), "学習中なのに［学習する］が押せる");
       const done = await waitRun("完了");
-      expect(done.includes("2026-12-17.1") && done.includes("手動"), `版ときっかけ: ${done}`);
+      expect(done.includes("2026-12-25.1") && done.includes("手動"), `版ときっかけ: ${done}`);
       expect(done.includes("下書き 1") && done.includes("確かめられなかった下書き 1"), `結果: ${done}`);
       expect(!(await admin.locator("#learn-start").isDisabled()), "終わったのに［学習する］が押せない");
       // The learning browser opens the app's screens without the Mimo widget (no greeting, no character in the shots).
@@ -140,7 +140,7 @@ async function main() {
     await check("L2. 通った下書きは下書き、通らなかった下書きは理由付きで並び、写真に枠が出る", async () => {
       await row("（学習）日報のリマインドを送る").waitFor({ timeout: 10000 });
       const t = await row("（学習）日報のリマインドを送る").innerText();
-      expect(t.includes("下書き") && t.includes("2026-12-17.1"), `一覧: ${t}`);
+      expect(t.includes("下書き") && t.includes("2026-12-25.1"), `一覧: ${t}`);
       expect((await row("打刻修正を承認する").innerText()).includes("使用中"), "手で書いた手順が使用中のままでない");
       await row("（学習）ない場所").locator("button").click();
       await admin.locator("#guide-note", { hasText: "1 番目の段: 場所が見つかりません" }).waitFor({ timeout: 5000 });

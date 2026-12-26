@@ -5,5 +5,5 @@ ON CONFLICT (app_id, id) DO NOTHING;
 INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, status_at, updated_at) VALUES
   ('shiftnote', 'missing_place', '見つからない場所の案内', '["架空の機能を試したい"]',
    '[{"page":"employees","target":"employees.missing","say":"ここを押します","advance":"click"}]',
-   '["employees"]', NULL, 'approved', NULL, NULL, '2026-12-17.1', 0, 0)
+   '["employees"]', NULL, 'approved', NULL, NULL, '2026-12-25.1', 0, 0)
 ON CONFLICT (app_id, id) DO NOTHING;

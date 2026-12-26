@@ -41,6 +41,9 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
   const userId = () => (generation ? `u0-r${generation}` : "u0");
 
   const browsers = new Set();
+  const changed = () => {
+    for (const b of browsers) b.write(`data: ${JSON.stringify({ kind: "changed" })}\n\n`);
+  };
   async function publish(evt) {
     for (const res of browsers) res.write(`data: ${JSON.stringify(evt)}\n\n`);
     if (!serviceUrl) return;
@@ -86,7 +89,7 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
       if (!MANIFEST.actions.some((x) => x.name === a[1])) return sendJson(res, 404, { error: "not_found" });
       const out = act(a[1], params, idempotency_key);
       if (!out) return sendJson(res, 400, { error: "bad_params" });
-      if (out.ok) for (const b of browsers) b.write(`data: ${JSON.stringify({ kind: "changed" })}\n\n`);
+      if (out.ok) changed();
       return sendJson(res, 200, out);
     }
     return sendJson(res, 404, { error: "not_found" });
@@ -109,8 +112,26 @@ export function createApp({ secret, serviceUrl, ttlSeconds = 600 }) {
         const { action, ...params } = await readJson(req);
         const out = MANIFEST.actions.some((x) => x.name === action) ? act(action, params) : null;
         if (!out) return sendJson(res, 400, { ok: false, message: "この操作はできません。" });
-        if (out.ok) for (const b of browsers) b.write(`data: ${JSON.stringify({ kind: "changed" })}\n\n`);
+        if (out.ok) changed();
         return sendJson(res, 200, out);
+      }
+      if (req.method === "GET" && url.pathname === "/api/reports.csv") {
+        const [from, to, dept] = ["from", "to", "dept"].map((k) => url.searchParams.get(k));
+        const csv = store.reportsCsv({ from, to, dept });
+        if (csv === null) return sendJson(res, 400, { ok: false, message: "期間か部署が正しくありません。" });
+        res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="reports-${from}_${to}.csv"` });
+        return res.end(csv);
+      }
+      if (req.method === "POST" && url.pathname === "/api/notices") {
+        const out = store.createNotice(await readJson(req));
+        if (out.ok) changed();
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      const gone = url.pathname.match(/^\/api\/notices\/([a-z0-9]+)\/delete$/);
+      if (req.method === "POST" && gone) {
+        const ok = store.deleteNotice(gone[1]);
+        if (ok) changed();
+        return sendJson(res, ok ? 200 : 404, { ok });
       }
       if (req.method === "POST" && url.pathname === "/api/login") {
         const { id, password } = await readJson(req);

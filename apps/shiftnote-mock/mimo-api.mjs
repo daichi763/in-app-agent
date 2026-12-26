@@ -22,13 +22,15 @@ const empty = { type: "object", properties: {}, additionalProperties: false };
 export const MANIFEST = {
   app_id: APP_ID,
   name: SERVICE_NAME,
-  version: "2026-12-17.1",
+  version: "2026-12-25.1",
+  allow_run: true, // 利用者が承認したら、ミモが画面を代わりに操作してよい
   description: "勤怠・シフト管理SaaS。店舗マネージャーが打刻修正の承認、シフトの欠員対応、日報の確認、残業・有給の管理を行う管理画面。",
   pages: [
     { id: "dashboard", path: "#dashboard", name: "ダッシュボード", description: "本日の承認待ち・欠員・日報未提出の件数と、最近のアクティビティ" },
     { id: "attendance", path: "#attendance", name: "勤怠", description: "打刻修正の申請の一覧と状態" },
     { id: "shifts", path: "#shifts", name: "シフト", description: "明日（12/16）のシフト表と欠員" },
-    { id: "reports", path: "#reports", name: "日報", description: "本日の日報の提出状況" },
+    { id: "reports", path: "#reports", name: "日報", description: "本日の日報の提出状況。期間と部署を選んで CSV を書き出せる" },
+    { id: "notices", path: "#notices", name: "お知らせ", description: "お知らせの一覧。新しく作る・削除する" },
     { id: "employees", path: "#employees", name: "従業員", description: "従業員の一覧（雇用形態・スキル）" },
   ],
   glossary: [
