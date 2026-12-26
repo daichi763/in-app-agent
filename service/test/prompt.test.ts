@@ -216,6 +216,17 @@ it("marks careful guides, which it only points at", () => {
   expect(buildSystem(M, set)).not.toContain("大切な操作");
 });
 
+it("a careful title the operator allowed anyway (such as an export) is not called one it only points at", () => {
+  const guides = withRuns.guides.map((g) => (g.id === "export_reports" ? { ...g, title: "請求前チェックを CSV で書き出す" } : g));
+  const s = buildSystem(M_RUN, { ...withRuns, guides });
+  expect(s).toContain("- export_reports: 請求前チェックを CSV で書き出す（言い換え:");
+  expect(s).toContain("- delete_notice: お知らせを削除する（大切な操作）");
+  expect(buildSystem(M_RUN, { ...withRuns, guides: guides.filter((g) => g.id !== "delete_notice") })).not.toContain("大切な操作");
+  // Without the permission it is one of them again.
+  const only = new Map([...withRuns.runs!].filter(([id]) => id !== "export_reports"));
+  expect(buildSystem(M_RUN, { ...withRuns, guides, runs: only })).toContain("- export_reports: 請求前チェックを CSV で書き出す（大切な操作）");
+});
+
 it("offers the run tool with this user's runs only, and neither new tool on short calls", () => {
   const tools = buildTools(M_RUN, { short: false, guides: withRuns });
   expect(tools.map((t) => t.name).slice(-6)).toEqual(["find_place", "point_at", "propose_run", "suggest_replies", "propose_request", "propose_actions"]);

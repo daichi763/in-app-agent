@@ -39,7 +39,7 @@ type Over = {
   replay?: (steps: Replayed, n: number) => ReplayTrace;
   now?: number;
 };
-const QUIET: StepSeen = { writes: 0, idle_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
+const QUIET: StepSeen = { writes: 0, unsure_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
 /** A replay that reached every place; last: what its last step did. */
 const went = (steps: Replayed, last: Partial<StepSeen>): ReplayTrace => ({
   steps: steps.map((_, i) => (i === steps.length - 1 ? { ...QUIET, ...last } : QUIET)),

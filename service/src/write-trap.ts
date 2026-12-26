@@ -14,8 +14,8 @@ type Request = import("@cloudflare/playwright").Request;
 type Route = import("@cloudflare/playwright").Route;
 type Sent = { id?: string; method: string; url: string; body: string | null };
 
-/** What went on since the last look. writes, reads: the shapes (run-effect.ts) of requests to the app itself. */
-export type Caught = { writes: string[]; reads: string[]; download: boolean; popup: boolean; asked: boolean };
+/** What went on since the last look, requests by their shapes (run-effect.ts). elsewhere: writes to other places than the app. */
+export type Caught = { writes: string[]; elsewhere: string[]; reads: string[]; download: boolean; popup: boolean; asked: boolean };
 export interface WriteTrap {
   /** Stops every write from here on. True only when both lines of defence were seen to hold in a page opened after that. */
   lock(page: Page): Promise<boolean>;
@@ -36,9 +36,9 @@ const WORKER = "__mimo_worker";
 const WORKER_END = new RegExp(`[?&]${WORKER}$`);
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-const nothing = (): Caught => ({ writes: [], reads: [], download: false, popup: false, asked: false });
+const nothing = (): Caught => ({ writes: [], elsewhere: [], reads: [], download: false, popup: false, asked: false });
 
-/** app: the addresses whose requests count (its screens, then its server). token: the one write that stays allowed. */
+/** app: the addresses that are the app's own (its screens, then its server). token: the one write that stays allowed. */
 export async function trapWrites(context: Context, app: [string, string], token: URL): Promise<WriteTrap> {
   const { origin } = new URL(app[0]);
   const hosts = new Set(app.map((x) => new URL(x).host));
@@ -59,7 +59,7 @@ export async function trapWrites(context: Context, app: [string, string], token:
   const wrote = (r: Sent) => {
     if (r.id && told.has(r.id)) return;
     if (r.id) told.add(r.id);
-    if (ours(new URL(r.url))) caught.writes.push(fingerprint(r));
+    (ours(new URL(r.url)) ? caught.writes : caught.elsewhere).push(fingerprint(r));
   };
   /** The script a worker asked for, with the guard in front. The page fetches it, as the app would have. */
   const workerScript = async (route: Route) => {

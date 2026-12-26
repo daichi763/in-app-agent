@@ -6,7 +6,7 @@ import type { RunDraft } from "../src/run-draft";
 import { classify, fingerprint, isRead, type ReplayTrace, type StepSeen } from "../src/run-effect";
 import { EXPORT, M_RUN, NOTICE } from "./fixtures";
 
-const QUIET: StepSeen = { writes: 0, idle_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
+const QUIET: StepSeen = { writes: 0, unsure_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
 type Seen = { last?: Partial<StepSeen>; mid?: Partial<StepSeen> };
 const draft = (r: RunDef, over: Partial<RunDraft> = {}): RunDraft => ({ guide_id: r.guide_id, steps: r.steps, params: r.params.map(({ long: _, ...p }) => p), targets: r.targets, ...over });
 /** mid: what the first step showed. */
@@ -40,8 +40,8 @@ describe("what learning saw decides", () => {
     ["a refused value on the way", CSV, { mid: { invalid: true }, last: { download: true } }, "unknown"],
     ["a dialog left open and a read", SEARCH, { last: { covered: true, reads: 1 } }, "unknown"],
     ["a dialog left open after moving", SEARCH, { last: { covered: true, moved: true } }, "unknown"],
-    ["the same write as the page's own refresh", CSV, { last: { idle_writes: 1, download: true } }, "unknown"],
-    ["the same write as the page's own refresh, on the way", CSV, { mid: { idle_writes: 1 }, last: { download: true } }, "unknown"],
+    ["a write that may be the page's own, or went elsewhere", CSV, { last: { unsure_writes: 1, download: true } }, "unknown"],
+    ["such a write on the way", CSV, { mid: { unsure_writes: 1 }, last: { download: true } }, "unknown"],
     ["nothing at all", SEARCH, {}, "unknown"],
     ["a read on the way and nothing at the end", SEARCH, { mid: { reads: 3, moved: true, download: true } }, "unknown"],
   ])("%s", (_, run, seen, effect) => {
@@ -59,7 +59,7 @@ describe("what learning saw decides", () => {
     expect(look(SAVE, { mid: { asked: true } }).reason).toBe("途中で確認の小窓が出ます");
     expect(look(SAVE, { last: { writes: 1 } }).reason).toBeNull();
     expect(look(CSV, { last: { download: true } }).reason).toBeNull();
-    const why = [{ asked: true }, { invalid: true }, { idle_writes: 1 }, { covered: true, reads: 1 }, {}].map((last) => look(SEARCH, { last }).reason);
+    const why = [{ asked: true }, { invalid: true }, { unsure_writes: 1 }, { covered: true, reads: 1 }, {}].map((last) => look(SEARCH, { last }).reason);
     expect(new Set([...why, look(SAVE, { last: { reads: 1 } }).reason]).size).toBe(6);
     expect(why.every((w) => w && w.length <= 40)).toBe(true);
   });
@@ -85,17 +85,27 @@ describe("careful work stays guidance only", () => {
     expect(look(withFirst(row), { last: { writes: 1 } })).toMatchObject(careful);
   });
 
-  it("a heading on the way, a field the user fills in and work that changes nothing are no reason", () => {
+  it("a heading on the way and a field the user fills in are no reason", () => {
     expect(look(SAVE, { mid: { heading: "支払いの確定" }, last: { writes: 1 } }).effect).toBe("change");
     expect(look(withFirst(secret), { last: { writes: 1 } }).effect).toBe("change");
-    expect(look(lastButton(EXPORT, "請求前チェックの CSV"), { last: { download: true } }, "請求前の確認").effect).toBe("view");
+  });
+
+  // Reading may leave a mark too: an export of payments that makes each of them "already exported".
+  it("work that seems to change nothing stays possible, and asks the operator for one more look", () => {
+    const done = { last: { download: true } };
+    const once = { effect: "view", reason: null, warned: true };
+    expect(look(lastButton(EXPORT, "請求前チェックの CSV"), done)).toMatchObject(once);
+    expect(look(CSV, done, "振込データを書き出す")).toMatchObject(once);
+    expect(look(CSV, { last: { download: true, heading: "支払いの一覧" } })).toMatchObject(once);
+    expect(look(SEARCH, { last: { reads: 1 } }, "請求を探す")).toMatchObject(once);
+    expect(look(CSV, done)).toMatchObject({ effect: "view", warned: false });
   });
 
   it("a page that sounds like it asks the operator for one more look", () => {
     const m: Manifest = { ...M_RUN, pages: M_RUN.pages.map((p) => ({ ...p, name: p.id === "notices" || p.id === "reports" ? "支払い設定" : p.name })) };
     expect(look(SAVE, { last: { writes: 1 } }, "作業", m)).toMatchObject({ effect: "change", warned: true });
     expect(look(SAVE, { last: { asked: true } }, "作業", m)).toMatchObject({ effect: "unknown", warned: true });
-    expect(look(CSV, { last: { download: true } }, "作業", m)).toMatchObject({ effect: "view", warned: false });
+    expect(look(CSV, { last: { download: true } }, "作業", m)).toMatchObject({ effect: "view", warned: true });
     expect(look(SAVE, { mid: { writes: 1 } }, "作業", m)).toMatchObject({ effect: "none", warned: false });
     expect(look(SAVE, { last: { writes: 1 } })).toMatchObject({ warned: false });
   });
@@ -123,6 +133,15 @@ describe("what is kept of the run", () => {
     expect(SAVE.params[1]).not.toHaveProperty("long");
     // Seen anew each time: a field that is one line now is not marked any more.
     expect(classify({ ...SAVE, params: r.params }, "作業", trace(SAVE, { last: { writes: 1 } }), M_RUN).params).toEqual(SAVE.params);
+  });
+});
+
+describe("what the widget must wait for", () => {
+  it("a step on the way says how often it read data, seen anew each time", () => {
+    const r = look(CSV, { mid: { reads: 3 }, last: { reads: 2, download: true } });
+    expect(r.steps.map((s) => s.loads)).toEqual([3, undefined, undefined, undefined]);
+    expect(CSV.steps[0]).not.toHaveProperty("loads");
+    expect(look({ ...CSV, steps: r.steps }, { last: { download: true } }).steps).toEqual(CSV.steps);
   });
 });
 

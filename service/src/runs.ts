@@ -8,7 +8,15 @@ import { redact } from "./redact";
 /** What learning saw happen. "unknown" is treated as "change"; "none" is never operated. */
 export type RunEffect = "none" | "view" | "change" | "unknown";
 /** do "open" only goes to the page (target ""); "user" waits for the user. */
-export type RunStep = { page: string; target: string; say: string; do: "open" | "click" | "fill" | "select" | "check" | "user"; param?: string };
+export type RunStep = {
+  page: string;
+  target: string;
+  say: string;
+  do: "open" | "click" | "fill" | "select" | "check" | "user";
+  param?: string;
+  /** How often the screen read data after this step: the widget waits for as many before it goes on. */
+  loads?: number;
+};
 export type GuideParam = {
   name: string;
   label: string;
@@ -49,6 +57,7 @@ export type ClientRunStep = ClientGuide["steps"][number] & {
   shown?: { label: string; value: string };
   /** The last press: the widget asks the user and the service first. */
   commit?: true;
+  loads?: number;
 };
 export type ClientRun = { run_id: string; id: string; title: string; download: boolean; steps: ClientRunStep[] };
 
@@ -266,6 +275,7 @@ export function toClientRun(plan: RunPlan, run: RunDef, m: Manifest): ClientRun 
       s.value = d.value;
       s.shown = { label: d.param.label, value: inWords(d.param, d.value) };
     }
+    if (d.step.loads) s.loads = d.step.loads;
     if (d.step.do === "user" && !d.param) s.say = `ここはご自分でお願いします。\n${s.say}`; // in the middle of a run, it must be clear who presses
     if (i === list.length - 1 && d.step.do === "click" && plan.effect !== "view") s.commit = true;
     return s;

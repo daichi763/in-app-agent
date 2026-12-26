@@ -142,6 +142,51 @@ async function main() {
       same(await page.evaluate(() => [putValue(q("#c"), "check", true), q("#c").checked, hasValue(q("#c"), "check", true)]), [true, true, true], "付ける");
       same(await page.evaluate(() => [putValue(q("#d"), "check", true), hasValue(q("#d"), "check", true)]), [true, true], "role=checkbox");
     });
+
+    await check("A8 日付を文字で入れる欄には、その欄の書き方で入れて、欄を離れる", async () => {
+      const typed = async (attrs, v) => {
+        await load(`<input id="t" ${attrs}>`);
+        return page.evaluate((x) => [putValue(q("#t"), "fill", x), q("#t").value, hasValue(q("#t"), "fill", x)], v);
+      };
+      // 書き方は、いまの値か、例の文から見る
+      for (const [attrs, v, want] of [
+        [`placeholder="年/月/日"`, "2026-11-01", "2026/11/01"],
+        [`value="2026/12/20"`, "2026-11-01", "2026/11/01"],
+        [`placeholder="例: ２０２６．１２．１"`, "2026-11-01", "2026.11.01"],
+        [`placeholder="yyyy年mm月dd日"`, "2026-11-01", "2026年11月01日"],
+        [`value="2026年1月"`, "2026-11", "2026年11月"],
+        [`placeholder="YYYY-MM-DD"`, "2026-11-01", "2026-11-01"],
+        [`placeholder="例: 山田"`, "2026-11-01", "2026-11-01"],
+        [`placeholder="年/月/日"`, "11月の予定", "11月の予定"],
+      ]) same(await typed(attrs, v), [true, want, true], `${attrs} に「${v}」`);
+      same(await typed(`value="2026年1月1日" maxlength="10"`, "2026-11-01"), [false, "2026年1月1日", false], "入りきらない書き方");
+      await load(`<input id="t" type="search" placeholder="年/月/日"><textarea id="m" placeholder="年/月/日"></textarea>`);
+      same(await page.evaluate(() => ["#t", "#m"].map((s) => (putValue(q(s), "fill", "2026-11-01"), q(s).value))), ["2026-11-01", "2026-11-01"], "日付の欄にならない欄");
+      // 同じ日付かどうかは、書き方ではなく数で見る
+      await load(`<input id="t">`);
+      same(await page.evaluate(() => ["2026/11/1", "2026年11月1日（日）", "2026/11/01 (Sun)", "11/01/2026", "2026/11/02", "2026/11", "2026/11/01 12:00", ""].map((v) => ((q("#t").value = v), hasValue(q("#t"), "fill", "2026-11-01")))), [true, true, true, false, false, false, false, false], "日付");
+      same(await page.evaluate(() => ["2026/11", "2026年11月", "2026/11/01"].map((v) => ((q("#t").value = v), hasValue(q("#t"), "fill", "2026-11")))), [true, true, false], "月");
+
+      // 知らせの順。選ぶだけの欄と印では、離れたことにしない
+      await load(`<input id="t"><textarea id="m"></textarea><select id="s"><option>あ</option><option>い</option></select>`);
+      await page.evaluate(() => { seen.length = 0; for (const t of ["blur", "focusout"]) document.addEventListener(t, (e) => seen.push(`${t}:${e.target.id}:${e.bubbles}`), true); });
+      same(await page.evaluate(() => { putValue(q("#t"), "fill", "a"); putValue(q("#m"), "fill", "b"); putValue(q("#s"), "select", "い"); return seen; }),
+        ["input:t", "change:t", "blur:t:false", "focusout:t:true", "input:m", "change:m", "blur:m:false", "focusout:m:true", "input:s", "change:s"], "知らせ");
+
+      // 行き先は、部品の外で、小窓の中（部品は「離れた」と見て値を読み、小窓は「外へ出た」と見て閉じない）
+      await load(`<div role="dialog" id="box"><span id="part"><input id="in"><button>暦</button></span></div><input id="out">`);
+      await page.evaluate(() => { window.left = []; for (const t of ["blur", "focusout"]) document.addEventListener(t, (e) => left.push([q("#part").contains(e.relatedTarget), q("#box").contains(e.relatedTarget), e.relatedTarget?.id ?? null]), true); });
+      same(await page.evaluate(() => { putValue(q("#in"), "fill", "a"); putValue(q("#out"), "fill", "b"); return left; }), [[false, true, "box"], [false, true, "box"], [false, false, null], [false, false, null]], "行き先（部品の中か・小窓の中か）");
+
+      // 欄を離れたときに読み、読めなければ前の値に戻す部品（flatpickr など）
+      await load(`<input id="p" placeholder="年/月/日" value="2026/12/20">`);
+      await page.evaluate(() => {
+        window.taken = "2026/12/20";
+        q("#p").addEventListener("blur", () => { if (/^\d{4}\/\d\d\/\d\d$/.test(q("#p").value)) taken = q("#p").value; q("#p").value = taken; });
+      });
+      same(await page.evaluate(() => [putValue(q("#p"), "fill", "2026-11-01"), taken, hasValue(q("#p"), "fill", "2026-11-01")]), [true, "2026/11/01", true], "読める日付");
+      same(await page.evaluate(() => [putValue(q("#p"), "fill", "テスト"), taken, hasValue(q("#p"), "fill", "テスト")]), [true, "2026/11/01", false], "読めない文字");
+    });
   } finally {
     await browser.close();
   }

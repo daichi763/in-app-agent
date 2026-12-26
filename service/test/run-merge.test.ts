@@ -136,6 +136,18 @@ describe("what becomes of a run", () => {
     expect([...(await loadRuns(env, "shiftnote", { ...M_RUN, version: "v2" })).keys()]).toEqual(["export_reports"]);
   });
 
+  it("reading data more or less often is no other way of doing it, and the newest count is kept", async () => {
+    await putGuide("export_reports");
+    const loads = (n?: number) => CSV.steps.map((s, i) => (i || !n ? s : { ...s, loads: n }));
+    for (const [was, now] of [[1, 2], [undefined, 1], [2, undefined]]) {
+      const stored = { ...CSV, steps: loads(was) };
+      await env.DB.prepare("DELETE FROM guide_runs").run();
+      await putRun(stored, { allowed: 1 });
+      expect(await save([did("stored", stored, "view", { steps: loads(now) })])).toEqual({ runs: 1, runs_none: 0, runs_lost: 0 });
+      expect(await row("export_reports")).toMatchObject({ allowed: 1, reason: null, steps: loads(now) });
+    }
+  });
+
   it("a permission taken back while learning ran is not given again", async () => {
     await putGuide("export_reports");
     await putRun(CSV);
@@ -197,7 +209,7 @@ describe("what becomes of a run", () => {
 
   it("allowing it again takes the note away, but not what learning was unsure of", async () => {
     await putGuide("export_reports");
-    for (const [reason, left] of [[AGAIN, null], [`${AGAIN} 押したあとも小窓が残りました`, "押したあとも小窓が残りました"], ["自動の更新と見分けられない通信がありました", "自動の更新と見分けられない通信がありました"]] as const) {
+    for (const [reason, left] of [[AGAIN, null], [`${AGAIN} 押したあとも小窓が残りました`, "押したあとも小窓が残りました"], ["データを変えたかもしれない通信がありました", "データを変えたかもしれない通信がありました"]] as const) {
       await env.DB.prepare("DELETE FROM guide_runs").run();
       await putRun(CSV, { effect: "unknown", reason });
       expect(await adminRunUpdate(env, "shiftnote", "export_reports", { params: [] }, NOW)).toBe("ok");

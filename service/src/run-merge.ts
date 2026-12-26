@@ -6,7 +6,7 @@ import type { Draft } from "./learn-draft";
 import type { CheckResult } from "./learn-merge";
 import type { BadRun, RunDraft } from "./run-draft";
 import type { RunOutcome } from "./run-effect";
-import { RUN_CHANGED, rowToRun, type GuideParam, type RunEffect, type RunRow } from "./runs";
+import { RUN_CHANGED, rowToRun, type GuideParam, type RunEffect, type RunRow, type RunStep } from "./runs";
 
 type Source = "stored" | "draft";
 type Was = { effect: RunEffect; warned: boolean };
@@ -48,12 +48,14 @@ export function planReplays(stored: StoredRun[], draft: Draft | null, guides: Gu
   });
 }
 
+/** What the steps do. How often the screen read data on the way (loads) may differ from one time to the next. */
+const doing = (steps: RunStep[]) => JSON.stringify(steps.map(({ loads: _, ...s }) => s));
 /** True when what the operator allowed still does the same thing in the same way. */
 const holds = (was: Was, r: RunResult): boolean =>
   r.source === "stored" &&
   r.outcome.effect === was.effect &&
   (!r.outcome.warned || was.warned) &&
-  JSON.stringify(r.outcome.steps) === JSON.stringify(r.run.steps);
+  doing(r.outcome.steps) === doing(r.run.steps);
 
 /** Whether the next try of this guide is needed, after the results so far. */
 export function wantsNext(entry: Replays, results: RunResult[]): boolean {

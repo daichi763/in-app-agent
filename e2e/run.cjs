@@ -20,11 +20,13 @@ const TODAY = "2026-12-15"; // デモアプリの今日
 const DIFFERS = "この先は、画面が手順と違うため代わりに操作できません。";
 const CHANGED = "画面の内容が計画と違うため、押していません。";
 const REFUSED = "確認できなかったため、押していません。";
+const BLOCKED = "小窓が開いている間はミモのボタンが押せないため、代わりに操作できません。";
 const LOOK = "［保存する］を押しました。画面で結果をご確認ください。";
 
 // ---- 頼む言葉と計画 ----
 const CSV = "先月の日報をCSVで";
 const CSV_HALL = "ホールの日報をCSVで"; // 部署の候補にない名前
+const CSV_SLOW = "先月の日報を、読み込みを待ってCSVで"; // 学習のとき、期間のおわりを入れると読み込みがあった手順
 const TOUR = "お知らせの作り方を見て回って";
 const WISH = "会計ソフトとつなぎたい";
 const PHONE = "090-1234-5678";
@@ -34,13 +36,14 @@ const LONG = Array.from({ length: 15 }, (_, i) => `${i + 1}. 冷蔵庫の中身�
 const TITLES = {
   r3: "年末年始の休業について", r4: "棚卸しのお願い", r4b: "制服の返却", r4c: "鏡開きの案内", r5: "忘年会の出欠", r5b: "名札の作り直し", r6: "鍵の受け渡し", r6b: "看板の電気", r7a: "清掃の当番", r7b: "駐輪場の工事",
   r8a: "研修の日程", r8b: "健康診断の案内", r8c: "冷蔵庫の入れ替え", r8d: "新しい制服の見本", r8e: "倉庫の片付け", r17: "大掃除の分担", r18: "電気設備の点検", r9: "ロッカーの点検", r10a: "店長会議の議題", r10b: "備品の注文", r15: "消防訓練", r15b: "防犯カメラの点検",
-  r19a: "閉店の前にすること", r19b: "開店の前にすること",
+  r19a: "閉店の前にすること", r19b: "開店の前にすること", r22: "傘立ての置き場所",
 };
 const askNotice = (user) => `お知らせを作って（${user}）`;
 const month = { from: "2026-11-01", to: "2026-11-30" };
 const FAKE = {
   [CSV]: { guide_id: "export_reports", values: month },
   [CSV_HALL]: { guide_id: "export_reports", values: { ...month, dept: "ホール" } },
+  [CSV_SLOW]: { guide_id: "export_slow", values: month },
   [TOUR]: { guide_id: "tour", values: { title: "見学の案内" } },
   [WISH]: { wish: `会計ソフトと自動でつなぎたい（連絡は ${PHONE} へ）`, purpose: "経費の二重入力をなくすため" },
   ...Object.fromEntries(Object.entries(TITLES).map(([user, title]) => [askNotice(user), { guide_id: user === "r4c" ? "preview" : "create_notice", values: { title, body: user.startsWith("r19") ? LONG : BODY } }])),
@@ -644,6 +647,63 @@ async function main() {
         const csv = fs.readFileSync(await (await download).path(), "utf8");
         expect(csv.startsWith("期間,2026-11-01,2026-11-30,"), `CSV の1行目: ${csv.split("\r\n")[0]}`);
         same(await ended("r21"), ["finished"], "終わりの知らせ");
+      }],
+
+      ["R22 開いた小窓のせいでミモのボタンが押せないときは、何も入れずに案内に切り替える", async () => {
+        const native = 'const top = document.createElement("dialog"); top.append(...modal.childNodes); modal.append(top); $& top.showModal();';
+        const page = await as("r22", { app: (js) => js.replace("document.body.append(modal);", native) });
+        await plan(page, askNotice("r22"));
+        await offer(page, "代わりに操作する").click();
+        await says(page, BLOCKED);
+        await sleep(1500);
+        same([await valueOf(page, "#notice-title"), await valueOf(page, "#notice-body"), await notices("r22"), await ended("r22")], ["", "", 0, ["mismatch"]], "題名・本文・お知らせ・終わりの知らせ");
+        // 小窓を閉じれば、ミモのボタンも押せる
+        await page.getByRole("button", { name: "閉じる", exact: true }).first().click();
+        await bubble(page, "やめる").click({ timeout: 3000 });
+        await page.waitForFunction(() => document.querySelector(".agent-guide").hidden);
+      }],
+
+      ["R23 学習のときに読み込みがあった段では、その読み込みが終わってから次へ進む", async () => {
+        const slow = "{ const [k, v] = [e.target.dataset.period, e.target.value]; fetch(`/api/slow?${k}`).then(() => (period[k] = v)); }";
+        const page = await as("r23", { app: (js) => js.replace("period[e.target.dataset.period] = e.target.value;", slow) });
+        // 先に始まった読み込み（はじめ）が終わっただけでは、進まない
+        await page.route("**/api/slow?*", async (r) => (await sleep(r.request().url().endsWith("from") ? 2000 : 3500), r.fulfill({ json: {} })));
+        await plan(page, CSV_SLOW);
+        const download = page.waitForEvent("download", { timeout: 25000 });
+        await offer(page, "代わりに操作する").click();
+        const csv = fs.readFileSync(await (await download).path(), "utf8");
+        expect(csv.startsWith("期間,2026-11-01,2026-11-30,"), `CSV の1行目: ${csv.split("\r\n")[0]}`);
+        same(await ended("r23"), ["finished"], "終わりの知らせ");
+      }],
+
+      ["R23b 今回は読み込みが起きなくても、8秒で先へ進む。待つ間に触れば止まる", async () => {
+        const page = await as("r23b");
+        await plan(page, CSV_SLOW);
+        const download = page.waitForEvent("download", { timeout: 25000 });
+        await offer(page, "代わりに操作する").click();
+        await filled(page, "#report-to", month.to);
+        await sleep(1500);
+        await page.locator("#page-title").click();
+        await says(page, "止めました。続けますか？", 2000);
+        await bubble(page, "続ける").click();
+        const from = Date.now();
+        await filled(page, "#report-to", month.to);
+        await download;
+        expect(Date.now() - from < 12000, `続けてから書き出すまで ${Date.now() - from}ms`);
+        same(await ended("r23b"), ["finished"], "終わりの知らせ");
+      }],
+
+      ["R24 値を入れるたびに画面を読み込み直すアプリでも、同じ欄を入れ直し続けない", async () => {
+        const reload = "{ sessionStorage.setItem(e.target.dataset.period, e.target.value); sessionStorage.setItem('n', 1 + Number(sessionStorage.getItem('n'))); location.reload(); }";
+        const page = await as("r24", {
+          app: (js) => js.replace("period[e.target.dataset.period] = e.target.value;", reload).replace("period ??= {", "period ??= { ...{").replace('dept: "" };', 'dept: "" }, ...Object.fromEntries(["from", "to"].flatMap((k) => (sessionStorage.getItem(k) ? [[k, sessionStorage.getItem(k)]] : []))) };'),
+        });
+        await plan(page, CSV);
+        const download = page.waitForEvent("download", { timeout: 25000 });
+        await offer(page, "代わりに操作する").click();
+        const csv = fs.readFileSync(await (await download.catch(async (e) => { throw new Error(`書き出さない。読み込み直した回数: ${await page.evaluate(() => sessionStorage.getItem("n")).catch(() => "?")}`); })).path(), "utf8");
+        expect(csv.startsWith("期間,2026-11-01,2026-11-30,"), `CSV の1行目: ${csv.split("\r\n")[0]}`);
+        same([await page.evaluate(() => sessionStorage.getItem("n")), await ended("r24")], ["2", ["finished"]], "読み込み直した回数・終わりの知らせ");
       }],
 
       ["R12a できない頼みごと: 伏せたあとの要望をカードに出し、［伝える］で運営に残す", async () => {

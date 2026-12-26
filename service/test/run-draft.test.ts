@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Target } from "../src/guides";
-import { RUN_LIMITS, validateRuns, type RunDraft } from "../src/run-draft";
+import { RUN_LIMITS, RUN_SYSTEM, validateRuns, type RunDraft } from "../src/run-draft";
 import { EXPORT, M_RUN, NOTICE } from "./fixtures";
 
 const place = (id: string, page: string, label: string, locator: Target["locator"], kind: Target["kind"] = "one"): Target => ({ id, page, label, description: "", kind, locator });
@@ -91,6 +91,15 @@ it("turns a place in every row and private fields into the user's own steps, wit
   expect(r.runs[0].params.map((p) => p.name)).toEqual(["title", "body"]);
 });
 
+it("a date or a month may go into a line of text: many apps draw their own date fields", () => {
+  for (const kind of ["text", "date", "month"]) {
+    const r = check(edit(NOTICE, (x) => (x.params[0].kind = kind)));
+    expect(r.bad_runs).toEqual([]);
+    expect(r.runs[0].params[0].kind).toBe(kind);
+  }
+  expect(RUN_SYSTEM).toContain("textbox は text（日付や月を入れる欄なら date か month）");
+});
+
 it("a button whose name sounds private is still pressed: nothing is typed there", () => {
   const mail = place("notices.mail", "notices", "メールの設定ボタン", { role: "button", name: "メールの設定" });
   const r = validateRuns([edit(NOTICE, (x) => x.steps.splice(1, 0, { page: "notices", target: mail.id, say: "押します", do: "click" }))], new Map([...TARGETS, [mail.id, mail]]), GUIDE_IDS, M_RUN);
@@ -111,7 +120,7 @@ it.each<[string, Raw | Record<string, unknown>, RegExp]>([
   ["types into a button", edit(NOTICE, (x) => (x.steps[1].target = "notices.save")), /2番目の段.*button/],
   ["presses a field", edit(NOTICE, (x) => (x.steps[0].target = "notices.title")), /1番目の段.*textbox/],
   ["puts a text into a date field", edit(EXPORT, (x) => (x.params[0].kind = "text")), /1番目の段.*text/],
-  ["puts a date into a line of text", edit(NOTICE, (x) => (x.params[0].kind = "date")), /2番目の段.*date/],
+  ["puts yes or no into a line of text", edit(NOTICE, (x) => (x.params[0].kind = "bool")), /2番目の段.*bool/],
   ["puts yes or no into a list", edit(EXPORT, (x) => (x.params[2].kind = "bool")), /3番目の段.*bool/],
   ["puts a text into a check box", edit(NOTICE, (x) => (x.steps.splice(1, 0, { ...fill("notices.pin", "memo"), do: "check" }), x.params.push(PARAM))), /2番目の段.*text/],
   ["finds a place only by its looks", edit(NOTICE, (x) => (x.steps[3].target = "notices.css")), /4番目の段.*role/],

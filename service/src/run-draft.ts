@@ -21,7 +21,7 @@ const KINDS = ["text", "date", "month", "choice", "bool"];
 /** What each kind of step can work on, and the conditions that fit there. */
 const FITS: Record<string, Partial<Record<Role, string[]>>> = {
   click: { button: [], link: [] },
-  fill: { textbox: ["text"], date: ["date", "month"] },
+  fill: { textbox: ["text", "date", "month"], date: ["date", "month"] },
   select: { combobox: ["choice"] },
   check: { checkbox: ["bool"] },
 };
@@ -193,7 +193,7 @@ export const RUN_SYSTEM = `
   - user: 利用者が自分でする（表のどの行かを選ぶ、など）。
 - 最後の段は、その作業を終えるボタン（click か user）にする。「押すと出る場所」に、確かめの小窓の［はい］などが出ていれば、それを最後の段にする。
 - 条件（params）は${RUN_LIMITS.params}つまで。条件にするのは利用者ごとに変わる値だけ。画面の初めの値のままでよい欄は、段に入れない。
-- kind は欄に合わせる。textbox は text、date は date（日付）か month（月）、combobox は choice、checkbox は bool。
+- kind は欄に合わせる。textbox は text（日付や月を入れる欄なら date か month）、date は date（日付）か month（月）、combobox は choice、checkbox は bool。
 - choices は、候補がどの会社でも同じときだけ付ける。部署名や案件名のように会社ごとに違うものには付けない。
 - ask は、その条件が分からないときに利用者に聞く、短くていねいな文にする。
 - データが変わるかどうかは書かない（ミモのサービスが確かめて決める）。`;

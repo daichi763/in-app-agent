@@ -140,6 +140,8 @@ const PAGES = {
   "/move": html(`<a href="/moved">次へ</a>${button("あとで移る", 'setTimeout(() => (location.href = "/moved?by=app"), 2500)')}${button("よそへ", `location.href = "${ELSEWHERE}/home"`)}${button("残して移る", 'window.left = 1; location.href = "/moved"')}${button("残してよそへ", `window.left = 1; location.href = "${ELSEWHERE}/home"`)}`, `addEventListener("pagehide", () => { if (window.left) post("/api/left", {}, { keepalive: true }); });`),
   "/guard": html(`<label>題名<input></label>`, `addEventListener("beforeunload", (e) => e.preventDefault());`),
   "/server": html(`${button("保存", `post("${ELSEWHERE}/api/save")`)}${button("探す", `fetch("${ELSEWHERE}/api/list").catch(() => {})`)}`),
+  // 見た・押したを、よその集計へ同じ形で送り続ける画面
+  "/tracked": html(button("検索", 'track("click"); fetch(`/api/list`)'), `const track = (e) => post("${ELSEWHERE}/collect", { e }); track("view"); setInterval(() => post("${ELSEWHERE}/beat", { at: 1 }), 700);`),
   "/moved": html(`<label>名前<input id="n"></label>${button("探す", "fetch(`/api/find?n=` + $(`#n`).value + location.search.replace(`?`, `&`))")}`),
   "/": html(`<div id="v"></div>`, `const draw = () => ($("#v").innerHTML = location.hash === "#new" ? '<label>題名<input></label><button onclick="fetch(&quot;/api/preview&quot;)">見てみる</button>' : '<button onclick="location.hash=&quot;new&quot;">作る</button>'); addEventListener("hashchange", draw); draw();`),
   "/form": html(`<form method="post" action="/api/form"><label>題名<input name="title"></label><button>登録</button></form>`),
@@ -164,6 +166,16 @@ const PAGES = {
        for (const k of ["from", "to"]) $("#" + k).onchange = () => { at[k] = $("#" + k).value; draw(); };
      };
      draw();`,
+  ),
+  // 日付を文字で入れる部品: 欄を離れたときに読み、読めなければ前の値に戻す
+  "/picker": html(
+    `<label>から<input id="f" placeholder="年/月/日"></label><label>対象月<input id="m" value="2026年1月"></label>${button("探す", "fetch(`/api/find?f=` + took.f + `&m=` + took.m)")}`,
+    `const took = { f: "", m: "2026年1月" };
+     for (const [id, form] of [["f", /^\\d{4}\\/\\d\\d\\/\\d\\d$/], ["m", /^\\d{4}年\\d\\d?月$/]]) $("#" + id).addEventListener("blur", (e) => { if (form.test(e.target.value)) took[id] = e.target.value; e.target.value = took[id]; });`,
+  ),
+  // ブラウザの dialog: 開いている間は、外のもの（ミモのボタンも）を押せない。モーダルでなければ押せる
+  "/native": html(
+    `${button("作る", "$(`dialog`).showModal()")}${button("横に出す", "$(`dialog`).show()")}<dialog><label>題名<input></label>${button("保存する", "post(`/api/notices`)")}</dialog>`,
   ),
   // 利用者の段
   "/user": html(
@@ -244,7 +256,7 @@ const place = (page, role, name, over = {}) => ({ id: `${page}.${name}`, page, l
 const step = (act, role, name, over = {}) => ({ do: act, target: place("p", role, name), ...over });
 const click = (name, over) => step("click", "button", name, over);
 const fill = (name, value = "テスト", over) => step("fill", "textbox", name, { param: name, value, ...over });
-const QUIET = { writes: 0, idle_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
+const QUIET = { writes: 0, unsure_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" };
 const seen = (over = {}) => ({ ...QUIET, ...over });
 
 async function main() {
@@ -452,16 +464,16 @@ async function main() {
     }],
     ["T7 自動の通信と見分ける: 同じ形は数えず、項目名が違えば数える", async () => {
       const [poll, quiet, save, open] = await Promise.all([one("/poll", click("検索")), one("/quiet", click("更新")), one("/rpc", click("保存")), one("/rpc", click("公開"))]);
-      expect(poll.idle_writes >= 1, `自動の書き込み: ${poll.idle_writes}`);
-      same({ ...poll, idle_writes: 0 }, seen({ reads: 1 }), "自動の読み書きの中の［検索］");
+      expect(poll.unsure_writes >= 1, `自動の書き込み: ${poll.unsure_writes}`);
+      same({ ...poll, unsure_writes: 0 }, seen({ reads: 1 }), "自動の読み書きの中の［検索］");
       same(quiet, seen(), "自動の読み取りと同じ形の［更新］");
-      same([save.writes, open.writes, open.idle_writes >= 2], [1, 0, true], "すべて同じ送り先のアプリ");
+      same([save.writes, open.writes, open.unsure_writes >= 2], [1, 0, true], "すべて同じ送り先のアプリ");
     }],
-    ["T8 画面を開くだけで出る書き込みは、押した段のものにしない", async () => {
+    ["T8 画面を開くだけで出る書き込みと同じ形のものが、移ったあとに出たら、はっきりしない書き込みに数える", async () => {
       const moves = ({ failed, steps }) => [failed, steps];
       await each(
-        [replay("/opens", [click("次の画面"), click("検索", { path: "/seen" })]).then(moves), [undefined, [seen({ moved: true }), seen({ reads: 1 })]], "押して移ったとき"],
-        [replay("/moved", [fill("名前"), { do: "open", target: null, path: "/seen" }, click("検索", { path: "/seen" })]).then(moves), [undefined, [seen(), seen(), seen({ reads: 1 })]], "ミモが開いたとき"],
+        [replay("/opens", [click("次の画面"), click("検索", { path: "/seen" })]).then(moves), [undefined, [seen({ moved: true, unsure_writes: 1 }), seen({ reads: 1 })]], "押して移ったとき"],
+        [replay("/moved", [fill("名前"), { do: "open", target: null, path: "/seen" }, click("検索", { path: "/seen" })]).then(moves), [undefined, [seen({ unsure_writes: 1 }), seen(), seen({ reads: 1 })]], "ミモが開いたとき（前の画面を離れるときのものかもしれない）"],
       );
     }],
     ["T9 画面を移る: リンク・あとから自分で移る・ミモが開く・アドレスの # だけが変わる", async () => {
@@ -520,18 +532,34 @@ async function main() {
     ["T14 短い欄・数字の欄にも入る値にする", async () => {
       same((await replay("/short", [fill("略号"), fill("時間"), click("探す")])).server, ["/api/find?t=テス&h=1"], "入れた値");
     }],
-    ["T15 アプリのサーバーが別の場所にあれば、そこへの通信も数える。関係のない場所は、止めるだけで数えない", async () => {
+    ["T15 アプリのサーバーが別の場所にあれば、そこへの通信も数える。関係のない場所への書き込みは、はっきりしない書き込みに数える", async () => {
       await each(
         [one("/server", click("保存"), { server: ELSEWHERE }), seen({ writes: 1 }), "アプリのサーバーへ書く"],
         [one("/server", click("探す"), { server: ELSEWHERE }), seen({ reads: 1 }), "アプリのサーバーから読む"],
-        [one("/server", click("保存")), seen(), "関係のない場所へ書く"],
+        [one("/server", click("保存")), seen({ unsure_writes: 1 }), "関係のない場所へ書く"],
         [one("/server", click("探す")), seen(), "関係のない場所から読む"],
+        [one("/tracked", click("検索")), seen({ reads: 1 }), "画面が自分でも送る、よその集計"],
       );
     }],
     ["T16 条件を変えるたびに画面を描き直すアプリでも、欄が戻るのを待って続ける", async () => {
       const period = (name) => step("fill", "date", name, { param: name === "から" ? "from" : "to", value: TODAY });
       const t = await replay("/redraw", [period("から"), period("まで"), step("click", "link", "CSV 出力")]);
       same([t.failed, t.steps.at(-1), t.server.at(-1)], [undefined, seen({ download: true }), `/api/slow?from=${TODAY}&to=${TODAY}`], "最後まで");
+    }],
+    ["T17 日付を文字で入れる部品にも、アプリが読める形で入れる。戻された値は見逃さない", async () => {
+      await each(
+        [replay("/picker", [fill("から", TODAY), fill("対象月", "2026-12"), click("探す")]).then((t) => [t.failed, t.server]), [undefined, ["/api/find?f=2026/12/26&m=2026年12月"]], "アプリが受け取った日付"],
+        [replay("/picker", [fill("から"), click("探す")]).then((t) => t.failed), { step: 0, reason: "入れた値が残りませんでした" }, "日付でない値"],
+      );
+    }],
+    ["T18 ミモのボタンが押せなくなる小窓（ブラウザの dialog）の中では、代わりに操作しない", async () => {
+      const blocked = "この小窓が開いている間は、ミモのボタンが押せません";
+      const user = { do: "user", target: place("p", "textbox", "題名"), value: "テスト" };
+      await each(
+        [replay("/native", [click("作る"), fill("題名"), click("保存する")]).then((t) => [t.steps, t.failed]), [[seen({ covered: true })], { step: 1, reason: blocked }], "ミモが入れる段"],
+        [replay("/native", [click("作る"), user, click("保存する")]).then((t) => t.failed), { step: 1, reason: blocked }, "利用者が入れる段"],
+        [replay("/native", [click("横に出す"), fill("題名"), click("保存する")]).then((t) => [t.failed, t.steps.at(-1).writes]), [undefined, 1], "外も押せる小窓"],
+      );
     }],
   ];
   const picked = queue.filter(([name]) => !ONLY.length || ONLY.includes(name.split(" ")[0]));

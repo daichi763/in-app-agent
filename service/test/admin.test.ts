@@ -448,7 +448,7 @@ it("a run is allowed only for a guide in use that was checked and is not guidanc
 it("a screen that sounds like careful work needs the check mark", async () => {
   await seedWaiting();
   await sql("UPDATE guide_runs SET warned = 1 WHERE guide_id = 'export_reports'");
-  const error = "お金・権限・削除にかかわる画面かもしれません。かかわらないことを確かめて、印を付けてください。";
+  const error = "お金・権限・削除にかかわる作業かもしれません。そのデータが変わらないことを確かめて、印を付けてください。";
   for (const body of [{ allowed: true }, { allowed: true, ack: false }]) expect(await runPatch("export_reports", body)).toEqual({ status: 400, body: { error } });
   expect((await runPatch("export_reports", { allowed: true, ack: true })).body.run.allowed).toBe(true);
 });

@@ -78,10 +78,11 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
   };
   /** Waits for a step's place as long as the widget does. The reason when it does not come. */
   const reach = async (target: Target, user: boolean): Promise<string | null> => {
-    let at = { n: 0, ready: false };
+    let at = { n: 0, modal: false, ready: false };
     const look = async () => (at = await ask<typeof at>(`find(${JSON.stringify(target)}, ${user})`, 4));
     if (await until(async () => (await look()).n > 0, FIND_MS)) await until(async () => (await look()).ready, FIND_MS);
     if (at.ready) return null;
+    if (at.n && at.modal) return "この小窓が開いている間は、ミモのボタンが押せません";
     return !at.n ? "場所が見つかりません" : at.n > 1 && !user ? "場所が1つに絞れません" : "押せる状態になりませんでした";
   };
 
@@ -111,24 +112,29 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
       for (const path of paths) {
         await trap.take(page);
         await go(path);
-        for (const w of (await trap.take(page)).writes) onOpening.add(w);
+        const first = await trap.take(page);
+        for (const x of [...first.writes, ...first.elsewhere]) onOpening.add(x);
         await sleep(IDLE_MS);
         const own = await trap.take(page);
-        for (const x of [...own.writes, ...own.reads]) byItself.add(x);
+        for (const x of [...own.writes, ...own.elsewhere, ...own.reads]) byItself.add(x);
       }
       if (paths.length > 1) await go(paths[0]);
 
-      const pressed = (c: Caught, opened: boolean): Pick<StepSeen, "writes" | "idle_writes" | "reads"> => {
-        const writes = c.writes.filter((w) => !(opened && onOpening.has(w)));
-        const idle = writes.filter((w) => byItself.has(w)).length;
-        return { writes: writes.length - idle, idle_writes: idle, reads: c.reads.filter((r) => !byItself.has(r)).length };
+      /** opened: another page may have come up meanwhile, so some of the writes may be what it sends on opening. */
+      const pressed = (c: Caught, opened: boolean): Pick<StepSeen, "writes" | "unsure_writes" | "reads"> => {
+        const sure = c.writes.filter((w) => !byItself.has(w) && !(opened && onOpening.has(w))).length;
+        // Another place may hold the app's data too. Most of what goes there only counts views, in a shape the page sends anyway.
+        const other = c.elsewhere.filter((w) => !byItself.has(w) && !onOpening.has(w)).length;
+        return { writes: sure, unsure_writes: c.writes.length - sure + other, reads: c.reads.filter((r) => !byItself.has(r)).length };
       };
       /** What comes after a step was over still belongs to that step. */
       const late = async () => {
         const c = await trap.take(page);
         const s = out.steps.at(-1);
         if (!s) return;
-        s.writes += pressed(c, true).writes;
+        const { writes, unsure_writes } = pressed(c, true);
+        s.writes += writes;
+        s.unsure_writes += unsure_writes;
         s.asked ||= c.asked;
       };
       let missing = look;
@@ -161,7 +167,7 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
         await lookAround(s.path);
         if (s.do === "open") {
           await late();
-          out.steps.push({ writes: 0, idle_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" });
+          out.steps.push({ writes: 0, unsure_writes: 0, reads: 0, download: false, moved: false, popup: false, asked: false, invalid: false, covered: false, heading: "" });
           continue;
         }
         if (last && typed) await sleep(Math.max(0, typed + TYPED_MS - Date.now()));

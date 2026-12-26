@@ -69,11 +69,15 @@ export function replayPage({ locateTarget, pressable, hasValue, putValue }) {
     opened() {
       state.base = new Set([...dialogs(), topLayer()].filter(Boolean));
     },
-    /** いくつあるか。ミモが1つに絞れて、いま押してよいか（利用者の段は最初の1つ）。 */
+    /**
+     * いくつあるか。ミモが1つに絞れて、いま押してよいか（利用者の段は最初の1つ）。
+     * modal: 開いている間は外のものを一切押せない小窓（ブラウザの dialog）がある。使うときに、ミモの［押す］［やめる］が押せない。
+     */
     find(target, user) {
       const els = places(target, user);
       if (els[0] && !pressable(els[0])) els[0].scrollIntoView({ block: "center" });
-      return { n: els.length, ready: (user ? els.length > 0 : els.length === 1) && pressable(els[0]) };
+      const modal = !!document.querySelector("dialog:modal");
+      return { n: els.length, modal, ready: !modal && (user ? els.length > 0 : els.length === 1) && pressable(els[0]) };
     },
     /** 押す・入れる。put は入れられたか（押したときはない）。 */
     act(target, user, how, value) {

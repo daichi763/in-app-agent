@@ -9,10 +9,10 @@ import { isSensitive, maySave } from "./sensitive";
 
 /** What one step of the replay did. */
 export type StepSeen = {
-  /** Writes stopped, other than those the page sends by itself. */
+  /** Writes to the app that were stopped, and that are surely this step's. */
   writes: number;
-  /** Writes of the same shape as the page's own, right after the press. */
-  idle_writes: number;
+  /** Writes that may be: of a shape the page also sends by itself, or to another place than the app. */
+  unsure_writes: number;
   /** Data read (from the app or its base_url), other than what the page reads by itself. */
   reads: number;
   download: boolean;
@@ -45,8 +45,11 @@ const isField = (t: Target) => /^(textbox|date|combobox|checkbox)$/.test(t.locat
 export function classify(run: RunDraft, title: string, t: ReplayTrace, m: Manifest): RunOutcome {
   const place = (s: RunStep) => run.targets.find((x) => x.id === s.target);
   const out = {
-    // A window opened by a script may be stopped by the browser: the user presses there.
-    steps: run.steps.map((s, i): RunStep => (t.steps[i]?.popup ? { ...s, do: "user" } : s)),
+    steps: run.steps.map(({ loads: _, ...s }, i): RunStep => {
+      const { popup, reads } = t.steps[i] ?? {};
+      // A window opened by a script may be stopped by the browser: the user presses there.
+      return { ...s, ...(popup && { do: "user" }), ...(reads && i < run.steps.length - 1 && { loads: reads }) };
+    }),
     params: run.params.map(({ long: _, ...p }): GuideParam => (t.long.includes(p.name) ? { ...p, long: true } : p)),
     download: t.steps.at(-1)?.download ?? false,
     warned: false,
@@ -67,8 +70,8 @@ export function classify(run: RunDraft, title: string, t: ReplayTrace, m: Manife
       ? "ブラウザの確認の小窓が出ました"
       : t.steps.some((s) => s.invalid)
         ? "試しの値が受け付けられませんでした"
-        : t.steps.some((s) => s.idle_writes > 0)
-          ? "自動の更新と見分けられない通信がありました"
+        : t.steps.some((s) => s.unsure_writes > 0)
+          ? "データを変えたかもしれない通信がありました"
           : last.download
             ? null
             : last.covered
@@ -81,16 +84,17 @@ export function classify(run: RunDraft, title: string, t: ReplayTrace, m: Manife
     effect = reason ? "unknown" : "view";
   }
 
-  if (effect !== "view") {
-    const pressed = run.steps.flatMap((s) => {
-      const p = place(s);
-      return p && (s.do === "click" || s.do === "user") && !isField(p) ? [p.locator.name ?? "", p.label] : [];
-    });
-    if ([title, ...pressed, last.heading].some(isSensitive)) return none("大切な操作です");
-  }
+  const pressed = run.steps.flatMap((s) => {
+    const p = place(s);
+    return p && (s.do === "click" || s.do === "user") && !isField(p) ? [p.locator.name ?? "", p.label] : [];
+  });
+  const careful = [title, ...pressed, last.heading].some(isSensitive);
+  if (careful && effect !== "view") return none("大切な操作です");
   if (out.steps.every((s) => s.do === "user" || s.do === "open")) return none("ミモが代わりにする段がありません");
   const pages = new Set(run.steps.map((s) => s.page));
-  return { ...out, effect, reason, warned: effect !== "view" && m.pages.some((p) => pages.has(p.id) && isSensitive(p.name)) };
+  // "view" is what learning saw: an app may still note something down when it is read (an export that marks each
+  // payment as exported). Where that would matter, the operator looks once more.
+  return { ...out, effect, reason, warned: careful || m.pages.some((p) => pages.has(p.id) && isSensitive(p.name)) };
 }
 
 // ---------- telling requests apart ----------

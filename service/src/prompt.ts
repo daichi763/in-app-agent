@@ -40,8 +40,9 @@ ${ways.map((w, i) => `${i + 1}. ${w}`).join("\n")}`;
 /** Only ids, titles and phrases: places and step text never go to the AI. Empty without guides, so the prompt stays the same. */
 function guideSection(set?: GuideSet): string {
   if (!set?.guides.length) return "";
-  const careful = set.guides.some((g) => isSensitive(g.title));
-  const list = set.guides.map((g) => `- ${g.id}: ${g.title}${isSensitive(g.title) ? "（大切な操作）" : ""}${g.phrases.length ? `（言い換え: ${g.phrases.join("、")}）` : ""}`).join("\n");
+  // A run the operator allowed was seen to change nothing, whatever its title sounds like.
+  const careful = set.guides.filter((g) => isSensitive(g.title) && !set.runs?.has(g.id));
+  const list = set.guides.map((g) => `- ${g.id}: ${g.title}${careful.includes(g) ? "（大切な操作）" : ""}${g.phrases.length ? `（言い換え: ${g.phrases.join("、")}）` : ""}`).join("\n");
   return `
 
 # 画面の案内（start_guide に使う）
@@ -49,7 +50,7 @@ function guideSection(set?: GuideSet): string {
 - 文で答えれば足りる質問（用語の意味、数字の確認、1つの操作で済むもの）には案内を出さない。
 - 合う手順がなければ文で答える。関係する場所があれば find_place で探し、見つかれば point_at で一か所だけ指してよい。
 - 「やり方を知りたい」は案内、「やってほしい」は propose_actions のボタン${set.runs?.size ? "か propose_run の計画カード" : ""}。
-${careful ? "- 「大切な操作」の手順を頼まれたら、「大切な操作のため、場所のご案内だけします。」と添えて start_guide で案内する。\n" : ""}${list}`;
+${careful.length ? "- 「大切な操作」の手順を頼まれたら、「大切な操作のため、場所のご案内だけします。」と添えて start_guide で案内する。\n" : ""}${list}`;
 }
 
 const KIND_WORDS: Record<GuideParam["kind"], string> = { text: "文字", date: "日付", month: "月", choice: "選択", bool: "はい・いいえ" };

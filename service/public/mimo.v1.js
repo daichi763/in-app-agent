@@ -224,7 +224,19 @@
     const flat = (s) => String(s).normalize("NFKC").replace(/\s+/g, "");
     if (how === "check") return (el.type === "checkbox" ? el.checked : el.getAttribute("aria-checked") === "true") === value;
     if (how === "select") return !!el.selectedOptions && el.selectedOptions.length === 1 && flat(el.selectedOptions[0].label) === flat(value);
-    return typeof el.value === "string" && lines(el.value) === lines(value);
+    if (typeof el.value !== "string") return false;
+    // 「2026/11/1」も「2026年11月1日（日）」も、2026-11-01 と同じ日
+    const day = (s) => (flat(s).match(/^(\d{4})[-/.年](\d\d?)(?:[-/.月](\d\d?))?[月日]?(?:\(.*\))?$/) || []).slice(1).map((n) => Number(n || 0)).join();
+    return lines(el.value) === lines(value) || (/^\d{4}-\d\d(-\d\d)?$/.test(value) && day(el.value) === day(value));
+  }
+
+  /** 日付（2026-11-01・2026-11）を文字で入れる欄なら、その欄の書き方に直す。書き方は、いまの値か例の文（年/月/日 など）から見る。 */
+  function inFieldForm(el, text) {
+    if (el.type !== "text" || !/^\d{4}-\d\d(-\d\d)?$/.test(text)) return text;
+    const form = /(?:\d{4}|y{4}|年)\s?([-/.年])\s?(?:\d|m|月)/i;
+    const mark = [el.value, el.placeholder].map((s) => (form.exec(s.normalize("NFKC")) || [])[1]).find(Boolean) || "-";
+    const [y, m, d] = text.split("-");
+    return mark === "年" ? `${y}年${m}月${d ? `${d}日` : ""}` : [y, m, d].filter(Boolean).join(mark);
   }
 
   /** 値を入れる。入れてよい形でなければ、何も変えずに false。残ったかどうかは、少し待って hasValue で見る。 */
@@ -247,12 +259,16 @@
       return true;
     }
     if (how !== "fill" || !/^(INPUT|TEXTAREA)$/.test(el.tagName) || el.readOnly || isPrivateField(el)) return false;
-    const text = String(value).replace(/\r\n?/g, "\n");
+    const text = inFieldForm(el, String(value).replace(/\r\n?/g, "\n"));
     if (el.maxLength >= 0 && text.length > el.maxLength) return false;
     // React などは要素に付けた value の入れ口で変化を見ているので、元の入れ口から入れて知らせる。
     const proto = el.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
     tell();
+    // 欄を離れたときに初めて値を読む部品（日付の部品に多い）のため。外へ出たと見て閉じる小窓があるので、行き先は小窓の中にする
+    const relatedTarget = el.closest("[role=dialog], [role=alertdialog], [aria-modal=true], dialog, [popover], form");
+    el.dispatchEvent(new view.FocusEvent("blur", { relatedTarget }));
+    el.dispatchEvent(new view.FocusEvent("focusout", { bubbles: true, relatedTarget }));
     return true;
   }
   // </mimo-act>
@@ -1126,7 +1142,7 @@
     updateBadge();
     guide = {
       g, i: from?.i ?? 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false,
-      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []), intro: null, auto: from?.auto ?? null,
+      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []), intro: null, auto: from?.auto ?? null, loaded: () => true,
     };
     const { auto } = guide;
     if (auto?.pressedLast) return conclude(guide, endText(g)); // 押した直後に読み込み直された。もう一度は押さない
@@ -1338,12 +1354,14 @@
     stopped: "止めました。続けますか？",
     yours: "この欄だけお願いします。",
     differs: "この先は、画面が手順と違うため代わりに操作できません。",
+    blocked: "小窓が開いている間はミモのボタンが押せないため、代わりに操作できません。",
     changed: "画面の内容が計画と違うため、押していません。",
     refused: "確認できなかったため、押していません。",
     yourTurn: "ここからはご自分でお願いします。",
     byHand: "画面の様子を確かめてから、ご自分で押してください。",
     check: "画面で結果をご確認ください。",
   };
+  const LOADS_MS = 8000;
   /** 終わりの文。うまくいったかは画面にしかないので「できました」とは言わない。 */
   function endText({ steps, download }) {
     const last = steps.at(-1);
@@ -1377,6 +1395,32 @@
     if (!pressable(el)) el.scrollIntoView({ block: "center" }); // 画面の外へ出ていることがある
     return pressable(el) ? el : null;
   }
+  /** ミモのボタンを、いま利用者が押せるか。ブラウザの dialog などが開いていると、その外のものは押せなくなる。 */
+  function touchable() {
+    const r = ui.guideStop.getBoundingClientRect();
+    return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest(".agent-layer");
+  }
+  /**
+   * 学習のときに、この段のあとで読み込みがあった（loads はその数）なら、押す・入れる直前に作り、終わったかを答える関数を返す。
+   * 待たずに次を押すと、前の内容のまま書き出してしまうアプリがある。8秒たったら、起きなかったものとして先へ進む。
+   */
+  function watchLoads({ loads }) {
+    if (!loads) return () => true;
+    const from = performance.now();
+    const past = (t, ms) => performance.now() - t > ms;
+    let n = 0;
+    let at = 0;
+    const eye = new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.startTime < from || !/^(fetch|xmlhttprequest)$/.test(e.initiatorType) || e.name.startsWith(SERVICE)) continue;
+        n++;
+        at = performance.now();
+      }
+    });
+    eye.observe({ type: "resource" });
+    setTimeout(() => eye.disconnect(), LOADS_MS);
+    return () => past(from, LOADS_MS) || (n >= loads && past(at, 500)); // 続けて次の読み込みが始まることがある
+  }
   /** いまの段と同じ画面が続いている、最初の段。 */
   function pageStart(run) {
     const { steps } = run.g;
@@ -1408,6 +1452,9 @@
     const step = steps[i];
     const alive = begin(run);
     auto.state = "going";
+    run.advancing = true; // 前の段で始まった読み込みを待つ。移る途中かもしれないので、画面の見張りは休む
+    await until(run.loaded, LOADS_MS, alive);
+    if (!alive()) return;
     run.els = [];
     run.advancing = false;
     ui.spot.hidden = true;
@@ -1429,6 +1476,9 @@
       return handOver(run, "mismatch", RUN_TEXT.differs);
     }
     lightUp(run, els);
+    const free = await until(touchable, 2000, alive);
+    if (!alive()) return;
+    if (!free) return handOver(run, "mismatch", RUN_TEXT.blocked); // 止めることも、最後に確かめることもできない
     if (step.do === "user") return askUser(run, step);
     await sleep(800); // どこを触るかが見えるように
     if (!alive()) return;
@@ -1443,6 +1493,10 @@
     if (!el) return handOver(run, "mismatch", RUN_TEXT.differs);
     if (step.do === "click") return press(run, el);
 
+    const had = hasValue(el, step.do, step.value);
+    // もう入れた欄。値を入れるたびに画面を読み込み直すアプリで、読み込み直すたびに入れるのを繰り返さない
+    if (had && auto.put.includes(i)) return advance(run);
+    run.loaded = watchLoads(had ? {} : step); // 同じ値なら、読み込みは起きない
     if (!putValue(el, step.do, step.value)) return askUser(run, step);
     auto.put = [...auto.put.filter((k) => k !== i), i];
     saveGuide();
@@ -1461,12 +1515,13 @@
     run.i++;
     autoStep();
   }
-  /** 押す。先に「次の段から」（最後なら「押した」）と残すので、止めても読み込み直しても、同じ場所を二度は押さない。 */
+  /** 押す。先に「次の段から」（最後なら「押した」）と残すので、止めても読み込み直しても、同じ場所を二度は押さない。el がなければ、利用者が押したところ。 */
   async function press(run, el) {
     const last = run.i + 1 >= run.g.steps.length;
+    run.loaded = watchLoads(run.g.steps[run.i]);
     leaveStep(run, last);
     const alive = begin(run);
-    el.click();
+    el?.click();
     await sleep(last ? 800 : 300); // 最後は、押した操作でページが読み込み直されるのを待つ（記録が残り、start が終わりを出す）
     if (!alive()) return;
     if (last) conclude(run, endText(run.g));
@@ -1493,10 +1548,7 @@
     const last = steps.at(-1);
     const hit = (s) => onStepPage(s) && locateStep(run, s).some((el) => el.contains(at));
     if (run.auto.state === "user" && step.advance === "click" && hit(step)) {
-      const end = run.i + 1 >= steps.length;
-      leaveStep(run, end);
-      const alive = begin(run);
-      setTimeout(() => alive() && (end ? conclude(run, endText(run.g)) : autoStep()), end ? 800 : 300);
+      press(run);
     } else if (last.do === "click" && hit(last)) {
       reportEnd(run, "handed_over");
       conclude(run, RUN_TEXT.check);

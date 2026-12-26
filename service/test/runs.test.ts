@@ -218,6 +218,11 @@ describe("what the widget gets", () => {
     expect(run.steps[0].shown).toEqual({ label: "期間のはじめ", value: "2026年11月1日" });
   });
 
+  it("says where the screen reads data, so that the next step waits for it", () => {
+    const slow: RunDef = { ...EXPORT, steps: EXPORT.steps.map((s, i) => (i === 1 ? { ...s, loads: 2 } : s)) };
+    expect(toClientRun(plan(slow, { from: "2026-11-01", to: "2026-11-30" }), slow, M_RUN).steps.map((s) => s.loads)).toEqual([undefined, 2, undefined]);
+  });
+
   it("hands a field left to the user over, without a value", () => {
     const run = toClientRun(plan(NOTICE, { title: "年末" }, ["body"]), NOTICE, M_RUN);
     expect(run.steps[2]).toEqual({

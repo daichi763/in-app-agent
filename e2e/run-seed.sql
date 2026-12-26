@@ -1,6 +1,7 @@
 -- 通しの確認（e2e/run.cjs）だけで使う: 代わりに操作できる手順（許可済み）と、案内だけの手順。
 -- 「見るだけ」の export_reports、「最後に変わる」の create_notice、大切な操作なので代行の版がない delete_notice。
--- ほかの2つは確かめ用: tour は画面を移り、途中に利用者が押す段がある。preview は欄と欄の間にも押す段がある。
+-- ほかの3つは確かめ用: tour は画面を移り、途中に利用者が押す段がある。preview は欄と欄の間にも押す段がある。
+-- export_slow は、期間のおわりを入れると読み込みがある（loads）。
 INSERT INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES
   ('shiftnote', 'reports.csv', 'reports', 'CSV を書き出すボタン', '', 'one', '{"role":"button","name":"CSV を書き出す"}'),
   ('shiftnote', 'notices.create', 'notices', 'お知らせを作るボタン', '', 'one', '{"role":"button","name":"お知らせを作る"}'),
@@ -8,6 +9,9 @@ INSERT INTO guide_targets (app_id, id, page, label, description, kind, locator) 
 
 INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, status_at, updated_at) VALUES
   ('shiftnote', 'export_reports', '日報を CSV で書き出す', '["日報を CSV で出したい"]',
+   '[{"page":"reports","target":"reports.csv","say":"［CSV を書き出す］を押します","advance":"click"}]',
+   '["reports"]', NULL, 'approved', NULL, NULL, '2026-12-25.1', 0, 0),
+  ('shiftnote', 'export_slow', '読み込みを待って日報を書き出す', '["待って書き出したい"]',
    '[{"page":"reports","target":"reports.csv","say":"［CSV を書き出す］を押します","advance":"click"}]',
    '["reports"]', NULL, 'approved', NULL, NULL, '2026-12-25.1', 0, 0),
   ('shiftnote', 'create_notice', 'お知らせを作る', '["お知らせを出したい"]',
@@ -28,6 +32,11 @@ INSERT INTO guide_runs (app_id, guide_id, steps, params, targets, effect, downlo
    '[{"page":"reports","target":"reports.from","say":"期間のはじめを入れます","do":"fill","param":"from"},{"page":"reports","target":"reports.to","say":"期間のおわりを入れます","do":"fill","param":"to"},{"page":"reports","target":"reports.dept","say":"部署を選びます","do":"select","param":"dept"},{"page":"reports","target":"reports.csv","say":"［CSV を書き出す］を押します","do":"click"}]',
    '[{"name":"from","label":"期間のはじめ","kind":"date","required":true,"ask":"いつからの日報にしますか？"},{"name":"to","label":"期間のおわり","kind":"date","required":true,"ask":"いつまでの日報にしますか？"},{"name":"dept","label":"部署","kind":"choice","required":false,"ask":"どの部署にしますか？"}]',
    '[{"id":"reports.from","page":"reports","label":"期間のはじめの欄","description":"","kind":"one","locator":{"role":"date","name":"期間のはじめ"}},{"id":"reports.to","page":"reports","label":"期間のおわりの欄","description":"","kind":"one","locator":{"role":"date","name":"期間のおわり"}},{"id":"reports.dept","page":"reports","label":"部署の欄","description":"","kind":"one","locator":{"role":"combobox","name":"部署"}},{"id":"reports.csv","page":"reports","label":"CSV を書き出すボタン","description":"","kind":"one","locator":{"role":"button","name":"CSV を書き出す"}}]',
+   'view', 1, '2026-12-25.1', 1, 0),
+  ('shiftnote', 'export_slow',
+   '[{"page":"reports","target":"reports.from","say":"期間のはじめを入れます","do":"fill","param":"from"},{"page":"reports","target":"reports.to","say":"期間のおわりを入れます","do":"fill","param":"to","loads":1},{"page":"reports","target":"reports.csv","say":"［CSV を書き出す］を押します","do":"click"}]',
+   '[{"name":"from","label":"期間のはじめ","kind":"date","required":true,"ask":"いつからの日報にしますか？"},{"name":"to","label":"期間のおわり","kind":"date","required":true,"ask":"いつまでの日報にしますか？"}]',
+   '[{"id":"reports.from","page":"reports","label":"期間のはじめの欄","description":"","kind":"one","locator":{"role":"date","name":"期間のはじめ"}},{"id":"reports.to","page":"reports","label":"期間のおわりの欄","description":"","kind":"one","locator":{"role":"date","name":"期間のおわり"}},{"id":"reports.csv","page":"reports","label":"CSV を書き出すボタン","description":"","kind":"one","locator":{"role":"button","name":"CSV を書き出す"}}]',
    'view', 1, '2026-12-25.1', 1, 0),
   ('shiftnote', 'create_notice',
    '[{"page":"notices","target":"notices.create","say":"［お知らせを作る］を押します","do":"click"},{"page":"notices","target":"notices.title","say":"題名を入れます","do":"fill","param":"title"},{"page":"notices","target":"notices.body","say":"本文を入れます","do":"fill","param":"body"},{"page":"notices","target":"notices.save","say":"［保存する］を押します","do":"click"}]',
