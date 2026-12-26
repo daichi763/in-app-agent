@@ -93,7 +93,7 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
   const now = deps.now();
   // A stage counts as tried before it runs, so one that is cut off without reaching the catch below
   // (the Worker stopped, the alarm ran out of time) still counts toward the limit.
-  if (run.attempts >= MAX_ATTEMPTS) return (await leaveOut(env, run)) ?? fail(env, run.id, appId, LEARN_TEXT.stopped, now, 0, undefined);
+  if (run.attempts >= MAX_ATTEMPTS) return (await leaveOut(env, run)) ?? fail(env, run, LEARN_TEXT.stopped, now, 0, undefined);
   await env.DB.prepare("UPDATE learn_runs SET status = 'running', started_at = COALESCE(started_at, ?), attempts = attempts + 1 WHERE id = ?").bind(now, run.id).run();
   let state: LearnState = { stage: "scan", page: 0, scans: {} };
   let port: LearnPort | null = null;
@@ -236,17 +236,17 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
       await env.DB.prepare("UPDATE learn_runs SET status = 'done', state = NULL, summary = ?, finished_at = ?, attempts = 0 WHERE id = ?")
         .bind(JSON.stringify(summary), now, run.id)
         .run();
-      return next(env, appId, version, now);
+      return next(env, run, version, now);
     }
     return await keep(env, run.id, state, cost);
   } catch (e) {
     const spent = spentYen(env, e);
     const learned = state.manifest?.version;
-    if (e instanceof LearnError) return fail(env, run.id, appId, e.message, now, spent, learned);
+    if (e instanceof LearnError) return fail(env, run, e.message, now, spent, learned);
     console.error(`[mimo] learning ${appId} stage ${state.stage}:`, (e as Error).message);
     if (run.attempts + 1 >= MAX_ATTEMPTS) {
       const rest = e instanceof LearnRetry ? null : await leaveOut(env, run);
-      return rest ?? fail(env, run.id, appId, e instanceof LearnRetry ? e.finalMessage : LEARN_TEXT.stopped, now, spent, learned);
+      return rest ?? fail(env, run, e instanceof LearnRetry ? e.finalMessage : LEARN_TEXT.stopped, now, spent, learned);
     }
     if (spent) await env.DB.prepare("UPDATE learn_runs SET cost_yen = cost_yen + ? WHERE id = ?").bind(spent, run.id).run();
     return e instanceof LearnRetry ? "retry" : "more";
@@ -301,15 +301,18 @@ async function leaveOut(env: Env, run: RunRow): Promise<"more" | null> {
   return keep(env, run.id, s);
 }
 
-async function fail(env: Env, id: number, appId: string, message: string, now: number, spent: number, learned: string | undefined): Promise<"more" | "idle"> {
+async function fail(env: Env, run: RunRow, message: string, now: number, spent: number, learned: string | undefined): Promise<"more" | "idle"> {
   await env.DB.prepare("UPDATE learn_runs SET status = 'failed', state = NULL, error = ?, finished_at = ?, cost_yen = cost_yen + ? WHERE id = ?")
-    .bind(message, now, spent, id)
+    .bind(message, now, spent, run.id)
     .run();
-  return next(env, appId, learned, now);
+  return next(env, run, learned, now);
 }
-/** After a run ends: if the app's version moved on while it ran, learn that version too (once: queueRun skips a version already queued). */
-async function next(env: Env, appId: string, learned: string | undefined, now: number): Promise<"more" | "idle"> {
-  const app = await env.DB.prepare("SELECT manifest_version FROM apps WHERE app_id = ?").bind(appId).first<{ manifest_version: string | null }>();
+/**
+ * After a run ends: if the app's version moved on since the run was asked for, learn that version too (once: queueRun skips
+ * a version already queued). One that users met only before that is an older version: the run itself read the newest.
+ */
+async function next(env: Env, { app_id: appId, created_at }: RunRow, learned: string | undefined, now: number): Promise<"more" | "idle"> {
+  const app = await env.DB.prepare("SELECT manifest_version FROM apps WHERE app_id = ? AND manifest_seen_at >= ?").bind(appId, created_at).first<{ manifest_version: string | null }>();
   const current = app?.manifest_version;
   if (current && current !== learned) await queueRun(env, appId, "version", current, now);
   const q = await env.DB.prepare("SELECT 1 FROM learn_runs WHERE app_id = ? AND status IN ('queued','running')").bind(appId).first();

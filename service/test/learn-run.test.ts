@@ -3,7 +3,7 @@ import { beforeEach, expect, it } from "vitest";
 import type { AppRecord } from "../src/apps";
 import { signPassport } from "../src/auth";
 import type { Env, Manifest } from "../src/contract";
-import type { Role, Target } from "../src/guides";
+import { recordManifestVersion, type Role, type Target } from "../src/guides";
 import { LearnError, LearnRetry, type Draft, type Drafted, type LearnPrompt, type ScanItem } from "../src/learn-draft";
 import { defaultLearnModel, LEARN_TEXT, learnStep, type LearnDeps, type LearnPort } from "../src/learn-run";
 import { listRuns, saveLearnAccount, saveShot, type LearnAccount } from "../src/learn-store";
@@ -248,7 +248,7 @@ it("defaultLearnModel picks the most capable model of the provider", () => {
 
 it("a version that arrived during a run is learned right after it, once", async () => {
   await queue();
-  await env.DB.prepare("UPDATE apps SET manifest_version = 'v8' WHERE app_id = 'shiftnote'").run();
+  await recordManifestVersion(env, "shiftnote", "v8", NOW + 1);
   const { d } = deps();
   await runAll(E, d);
   const runs = await listRuns(env, "shiftnote");
@@ -256,6 +256,16 @@ it("a version that arrived during a run is learned right after it, once", async 
     ["version", "v8", "done"],
     ["manual", "v7", "done"],
   ]);
+});
+
+it("a version users met only before the run was asked for is not learned after it", async () => {
+  // The app was updated to v7 and learned by hand at once: the last user who opened it still met v6.
+  await recordManifestVersion(env, "shiftnote", "v6", NOW - 1);
+  await queue();
+  const { d, log } = deps();
+  await runAll(E, d);
+  expect((await listRuns(env, "shiftnote")).map((r) => [r.trigger, r.version, r.status])).toEqual([["manual", "v7", "done"]]);
+  expect(log.drafts).toBe(1);
 });
 
 it("a stage counts as tried before it runs, so one cut off three times fails the run", async () => {

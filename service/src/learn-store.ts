@@ -89,6 +89,14 @@ export type QueueError = "no_account" | "busy" | "same_version" | "over_cap";
 
 const OVER_CAP = "今月の学習の上限に達しました。"; // same sentence as LEARN_TEXT.overCap (learn-run imports this file)
 
+/**
+ * What learning by itself skips (?1 app, ?2 version): a version it already took up once, and the one learned last, by hand
+ * too: the first user after ［学習する］ would otherwise start the same learning again. An older one learned by hand is not
+ * skipped: the guides were checked on another version since.
+ */
+const LEARNED = `(EXISTS (SELECT 1 FROM learn_runs WHERE app_id = ?1 AND trigger = 'version' AND version IS ?2)
+  OR (SELECT version FROM learn_runs WHERE app_id = ?1 AND status = 'done' ORDER BY id DESC LIMIT 1) IS ?2)`;
+
 export async function queueRun(
   env: Env,
   appId: string,
@@ -99,7 +107,7 @@ export async function queueRun(
   const account = await getLearnAccount(env, appId);
   if (!account) return { error: "no_account" };
   if (trigger === "version") {
-    const seen = await env.DB.prepare("SELECT 1 FROM learn_runs WHERE app_id = ? AND trigger = 'version' AND version IS ?").bind(appId, version).first();
+    const seen = await env.DB.prepare(`SELECT 1 WHERE ${LEARNED}`).bind(appId, version).first();
     if (seen) return { error: "same_version" };
     if ((await monthLearnCost(env, appId, now)) >= account.cap_yen) {
       // Leave a line in the run list so the admin sees why the relearn did not run (the version is not queued again).
@@ -114,11 +122,11 @@ export async function queueRun(
   // One statement, so two callers at once cannot both queue.
   const r = await env.DB.prepare(
     `INSERT INTO learn_runs (app_id, trigger, version, status, created_at)
-     SELECT ?1, ?2, ?3, 'queued', ?4
+     SELECT ?1, ?3, ?2, 'queued', ?4
      WHERE NOT EXISTS (SELECT 1 FROM learn_runs WHERE app_id = ?1 AND status IN ('queued','running'))
-       AND (?2 = 'manual' OR NOT EXISTS (SELECT 1 FROM learn_runs WHERE app_id = ?1 AND trigger = 'version' AND version IS ?3))`,
+       AND (?3 = 'manual' OR NOT ${LEARNED})`,
   )
-    .bind(appId, trigger, version, now)
+    .bind(appId, version, trigger, now)
     .run();
   if (!r.meta.changes) {
     const busy = await env.DB.prepare("SELECT 1 FROM learn_runs WHERE app_id = ? AND status IN ('queued','running')").bind(appId).first();
@@ -133,7 +141,7 @@ export async function kickLearner(env: Env, appId: string): Promise<void> {
   await env.LEARNER.get(env.LEARNER.idFromName(appId)).fetch("https://learner/kick", { method: "POST", body: JSON.stringify({ app_id: appId }) });
 }
 
-/** The app's manifest version changed: learn again, once per version. */
+/** The app's manifest version changed: learn again, once per version (LEARNED). */
 export async function onVersionChange(env: Env, appId: string, version: string): Promise<void> {
   const r = await queueRun(env, appId, "version", version, Date.now());
   if ("id" in r) await kickLearner(env, appId);

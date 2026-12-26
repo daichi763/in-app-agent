@@ -81,6 +81,36 @@ it("a changed manifest version queues one relearn", async () => {
   expect(runs[0]).toMatchObject({ app_id: "shiftnote", status: "queued", attempts: 0, cost_yen: 0 });
 });
 
+/** A run asked for by hand: it finds out the version itself. */
+async function byHand(version: string, status = "done") {
+  await env.DB.prepare("INSERT INTO learn_runs (app_id, trigger, version, status, created_at) VALUES ('shiftnote', 'manual', ?, ?, ?)").bind(version, status, NOW).run();
+}
+
+it("what was just learned by hand is not learned again when the first user opens the app", async () => {
+  await saveLearnAccount(env, ACCOUNT, NOW);
+  await byHand("v5");
+  expect(await recordManifestVersion(env, "shiftnote", "v5", NOW)).toBe(true); // nobody had opened the app before
+  await onVersionChange(env, "shiftnote", "v5");
+  expect((await listRuns(env, "shiftnote")).map((r) => r.trigger)).toEqual(["manual"]);
+  expect(await queueRun(env, "shiftnote", "version", "v5", NOW)).toEqual({ error: "same_version" });
+  // The next version is learned by itself, as always.
+  await onVersionChange(env, "shiftnote", "v6");
+  expect((await listRuns(env, "shiftnote"))[0]).toMatchObject({ trigger: "version", version: "v6", status: "queued" });
+});
+
+it("a run by hand that failed does not count as learned", async () => {
+  await saveLearnAccount(env, ACCOUNT, NOW);
+  await byHand("v5", "failed");
+  expect(await queueRun(env, "shiftnote", "version", "v5", NOW)).toHaveProperty("id");
+});
+
+it("an app put back to a version learned earlier by hand is learned again: its guides were checked on another version since", async () => {
+  await saveLearnAccount(env, ACCOUNT, NOW);
+  await byHand("v5");
+  await byHand("v6");
+  expect(await queueRun(env, "shiftnote", "version", "v5", NOW)).toHaveProperty("id");
+});
+
 it("an app without a learning account never queues on a version change", async () => {
   await onVersionChange(env, "shiftnote", "v5");
   expect(await listRuns(env, "shiftnote")).toEqual([]);
