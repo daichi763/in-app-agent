@@ -13,8 +13,8 @@ export type CheckItem = { guide_id: string; source: CheckSource; steps: { page: 
  * was wrong (boxes: the others). unsure: and nothing could be pressed this time, so nobody knows.
  */
 export type CheckResult = { ok: true; boxes: Record<string, Box> } | { ok: false; reason: string; missing?: Target[]; boxes?: Record<string, Box>; unsure?: true };
-/** runs…: only for an app that lets Mimo operate its screens. */
-export type LearnSummary = { kept: number; updated_places: number; broken: number; drafts: number; unverified: number; runs?: number; runs_none?: number; runs_lost?: number };
+/** runs…: only for an app that lets Mimo operate its screens. runs_skipped: writes could not be stopped, so every run was left as it was. */
+export type LearnSummary = { kept: number; updated_places: number; broken: number; drafts: number; unverified: number; runs?: number; runs_none?: number; runs_lost?: number; runs_skipped?: true };
 
 export const REPLACED_NOTE = "前の手順は新しい版で通らなかったため、直した下書きです。";
 const UNCHECKED = "確かめられませんでした。";

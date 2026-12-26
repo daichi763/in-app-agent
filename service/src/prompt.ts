@@ -269,8 +269,8 @@ export function buildTools(m: Manifest, opts: { short: boolean; guides?: GuideSe
   ];
 }
 
-/** Whether a page's path covers this address. A path starting with "#" is matched against the hash route. */
-function pathCovers(pagePath: string, address: string): boolean {
+/** Whether a page's path covers this address. A path starting with "#" is matched against the hash route. The widget's onStepPage is the same. */
+export function pathCovers(pagePath: string, address: string): boolean {
   const hashAt = address.indexOf("#");
   const target = pagePath.startsWith("#") ? (hashAt < 0 ? "" : address.slice(hashAt)) : hashAt < 0 ? address : address.slice(0, hashAt);
   const base = pagePath.replace(/\/$/, "");

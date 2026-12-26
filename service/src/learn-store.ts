@@ -159,6 +159,11 @@ export async function saveShot(env: Env, appId: string, page: string, version: s
     .run();
 }
 
+/** Drops the pictures of what presses brought up ("<page>~<n>"): the next learning takes its own. */
+export async function dropPressShots(env: Env, appId: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM learn_shots WHERE app_id = ? AND instr(page, '~') > 0").bind(appId).run();
+}
+
 export async function getShot(env: Env, appId: string, page: string): Promise<{ image: ArrayBuffer; width: number; height: number; version: string | null; at: number } | null> {
   const r = await env.DB.prepare("SELECT image, width, height, version, at FROM learn_shots WHERE app_id = ? AND page = ?")
     .bind(appId, page)

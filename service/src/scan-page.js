@@ -4,12 +4,12 @@
 // 読まないもの: 入力欄の値、表のセルの文字、表のセルの中のリンク（行のデータ）、ミモ自身の部品。
 
 /**
+ * @param {number} [max] 一覧に載せる数
  * @returns {{ title: string, items: { role: "button"|"link"|"textbox"|"checkbox"|"combobox"|"date", name: string, near: string, mark: string|null, count: number, long?: true, box: { x: number, y: number, w: number, h: number } }[] }}
  */
-export function scanPage() {
+export function scanPage(max = 150) {
   const doc = document;
   const view = window;
-  const MAX_ITEMS = 150;
   const squash = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
   const cut = (s, n) => [...s].slice(0, n).join("");
   const ROLES = {
@@ -92,7 +92,7 @@ export function scanPage() {
       hit.count++;
       continue;
     }
-    if (items.length >= MAX_ITEMS) continue;
+    if (items.length >= max) continue;
     const r = el.getBoundingClientRect();
     const box = { x: Math.round(r.left + view.scrollX), y: Math.round(r.top + view.scrollY), w: Math.round(r.width), h: Math.round(r.height) };
     const item = { role, name, near, mark: el.getAttribute("data-mimo-target"), count: 1, ...(el.tagName === "TEXTAREA" ? { long: true } : {}), box };

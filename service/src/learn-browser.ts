@@ -1,13 +1,15 @@
 // The learning browser: Cloudflare Browser Run driven by @cloudflare/playwright.
-// It only logs in (the one button it presses) and opens pages by address; it never presses other buttons.
+// It logs in and opens pages by address. It presses other buttons only when opened for that (an app that agreed),
+// and only once every write is known to be stopped (write-trap.ts, learn-replay.ts).
 import type { AppRecord } from "./apps";
 import type { Env } from "./contract";
 import type { Target } from "./guides";
 import { LearnError, LearnRetry } from "./learn-draft";
 import type { Box } from "./learn-merge";
+import { pressing as hands, scanIn } from "./learn-replay";
 import { LEARN_TEXT, type LearnPort } from "./learn-run";
 import type { LearnAccount } from "./learn-store";
-import { scanPage } from "./scan-page.js";
+import { trapWrites, type WriteTrap } from "./write-trap";
 
 const VIEW = { width: 1280, height: 800 };
 // The AI takes images up to 2000 px a side when a request carries more than 20 of them (an app with many screens).
@@ -23,16 +25,21 @@ const LOGIN_FORM = "form:has(input[type=password])";
 const USER_FIELD = `${LOGIN_FORM} :is(input[type=email], input[autocomplete=username], input[name*=id i], input[name*=user i], input[name*=login i], input[type=text])`;
 const SUBMIT = `${LOGIN_FORM} :is(button[type=submit], button:not([type]), input[type=submit])`;
 
-let locateCache: string | null = null;
-/** The widget's own locateTarget (between the <mimo-locate> markers of mimo.v1.js), so learning and use find places the same way. */
-export async function locateSource(env: Env): Promise<string> {
-  if (locateCache) return locateCache;
+const partCache = new Map<string, string>();
+/** One of the widget's own parts (between its markers in mimo.v1.js), so learning and use do the same thing. */
+async function widgetPart(env: Env, name: string): Promise<string> {
+  const had = partCache.get(name);
+  if (had) return had;
   const text = await (await env.ASSETS.fetch("https://assets/mimo.v1.js")).text();
-  const m = text.match(/\/\/ <mimo-locate>\n([\s\S]*?)\/\/ <\/mimo-locate>/);
-  if (!m) throw new Error("mimo.v1.js has no <mimo-locate> block");
-  locateCache = m[1];
-  return locateCache;
+  const m = text.match(new RegExp(`// <${name}>\\n([\\s\\S]*?)// </${name}>`));
+  if (!m) throw new Error(`mimo.v1.js has no <${name}> block`);
+  partCache.set(name, m[1]);
+  return m[1];
 }
+/** How the widget finds a place. */
+export const locateSource = (env: Env) => widgetPart(env, "mimo-locate");
+/** How the widget presses and fills one in. */
+export const actSource = (env: Env) => widgetPart(env, "mimo-act");
 
 type Page = import("@cloudflare/playwright").Page;
 type Browser = import("@cloudflare/playwright").Browser;
@@ -40,26 +47,40 @@ type Browser = import("@cloudflare/playwright").Browser;
 export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, creds: { id: string; password: string }): LearnPort {
   let browser: Browser | null = null;
   let page: Page | null = null;
+  let trap: WriteTrap | null = null;
   // The screens live where the widget runs (origin), which may differ from the server address the service calls (base_url).
   const base = app.origin.replace(/\/$/, "");
   const docOf = (u: URL) => u.origin + u.pathname + u.search;
-  const open = async (path: string) => {
+  const open = async (path: string, idle = true) => {
     const to = new URL(path, base + "/");
     const from = page!.url();
     await page!.goto(to.toString(), { waitUntil: "load", timeout: PAGE_WAIT_MS });
     // Moving only the #part keeps the same document, and an app that reads its page from the address only on load
     // would still show the old screen: load it again.
     if (URL.canParse(from) && docOf(new URL(from)) === docOf(to)) await page!.reload({ waitUntil: "load", timeout: PAGE_WAIT_MS });
-    await page!.waitForLoadState("networkidle", { timeout: IDLE_WAIT_MS }).catch(() => {});
+    if (idle) await page!.waitForLoadState("networkidle", { timeout: IDLE_WAIT_MS }).catch(() => {});
+  };
+  /** For pressing, writes must be known to be stopped: the last thing that keeps a mistake elsewhere from writing. */
+  const pressIn = async () => {
+    if (!page || !trap?.holds()) throw new Error("writes are not stopped");
+    return hands(page, trap, new URL(base).origin, (path) => open(path, false), `${await locateSource(env)}\n${await actSource(env)}`);
   };
   return {
-    async open() {
+    async open(pressing = false) {
       if (!env.BROWSER) throw new LearnError("no_browser", LEARN_TEXT.noBrowser);
       try {
         const { launch } = await import("@cloudflare/playwright");
         browser = await launch(env.BROWSER as never);
-        page = await browser.newPage({ viewport: VIEW });
-        await page.route(WIDGET_SCRIPT, (r) => r.abort());
+        if (pressing) {
+          // bypassCSP: the guard in the page must reach the trap whatever the app's own rules allow.
+          const context = await browser.newContext({ viewport: VIEW, serviceWorkers: "block", acceptDownloads: true, bypassCSP: true });
+          trap = await trapWrites(context, [app.origin, app.base_url], new URL(account.token_path, base + "/"));
+          await context.route(WIDGET_SCRIPT, (r) => r.abort());
+          page = await context.newPage();
+        } else {
+          page = await browser.newPage({ viewport: VIEW });
+          await page.route(WIDGET_SCRIPT, (r) => r.abort());
+        }
       } catch (e) {
         // Often a limit on how often a browser may start: try again later.
         throw new LearnRetry(LEARN_TEXT.noBrowser, `browser: ${(e as Error).message}`);
@@ -88,8 +109,7 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
     },
     async scan(path) {
       await open(path);
-      // The bundler may wrap inner functions in __name(...) (keepNames); the page has no such helper, so give it a no-op one.
-      const scan = (await page!.evaluate(`(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`)) as Awaited<ReturnType<LearnPort["scan"]>>["scan"];
+      const scan = await scanIn(page!);
       const full = Number(await page!.evaluate("document.documentElement.scrollHeight")) || VIEW.height;
       const height = Math.max(1, Math.min(full, SHOT_LIMITS.maxHeight));
       const jpeg = await page!.screenshot({ type: "jpeg", quality: 60, fullPage: true, clip: { x: 0, y: 0, width: VIEW.width, height } });
@@ -111,10 +131,14 @@ export function playwrightPort(env: Env, app: AppRecord, account: LearnAccount, 
       );
       return out as { n: number; box: Box | null }[];
     },
+    lock: async () => (page && trap ? trap.lock(page) : false),
+    press: async (path, item) => (await pressIn()).press(path, item),
+    replay: async (steps, look) => (await pressIn()).replay(steps, look),
     async close() {
       const b = browser;
       browser = null;
       page = null;
+      trap = null;
       if (b) await b.close().catch(() => {});
     },
   };
