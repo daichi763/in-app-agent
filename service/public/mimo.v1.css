@@ -108,6 +108,25 @@
 .agent-card-aside button { border: 0; background: none; padding: 2px 0; color: #6b7385; font-size: 12px; cursor: pointer; }
 .agent-card-aside button:hover:not(:disabled) { color: #1f2430; text-decoration: underline; }
 .agent-card-aside button:disabled { opacity: .55; cursor: default; }
+/* 計画カード・要望カード: 1枚だけ出す。その間は提案カードを隠す */
+.agent-panel.has-offer { max-height: min(calc(100vh - 120px), 620px); }
+.agent-panel.has-offer .agent-card-slot, .agent-panel.has-offer .agent-dots { display: none; }
+/* 長い内容で狭くなるときは、会話 → カードの中身の順に縮め、ボタンと入力欄は必ず見えるようにする */
+.agent-panel.has-offer .agent-log { flex-shrink: 1000; }
+.agent-offer, .agent-offer .agent-card { display: flex; flex-direction: column; min-height: 0; }
+.agent-offer .agent-card > * { flex: none; }
+.agent-offer .agent-card > .agent-offer-body { flex: 0 1 auto; min-height: 3em; }
+.agent-offer .agent-options button { padding: 6px 8px; } /* 3つが1行に収まる幅 */
+.agent-offer-body { max-height: 300px; overflow-y: auto; overscroll-behavior: contain; margin: 8px 0; font-size: 12.8px; line-height: 1.6; color: #1f2430; }
+.agent-offer-steps { margin: 0; padding-left: 1.7em; }
+.agent-offer-steps li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-offer-steps li + li { margin-top: 2px; }
+.agent-offer-note { margin-top: 4px; color: #6b7385; font-size: 12px; overflow-wrap: anywhere; }
+.agent-offer-foot { margin: 0 0 10px; font-size: 12.5px; color: #4b5563; }
+/* 名前と値の並び（値は長いことも、改行が入ることもある） */
+.agent-row + .agent-row { margin-top: 6px; }
+.agent-row-label { display: block; font-size: 11.5px; color: #6b7385; }
+.agent-row-value { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 答えの候補 */
 .agent-replies { display: flex; flex-wrap: wrap; gap: 6px; }
 .agent-reply { border: 1px solid var(--agent-accent); background: #fff; color: var(--agent-accent); border-radius: 999px; padding: 4px 12px; font-size: 12.8px; cursor: pointer; }
@@ -127,7 +146,9 @@
 .agent-msg.notice a { color: var(--agent-accent); margin-left: 6px; }
 .agent-card-detail { font-size: 12px; color: #4b5263; background: #f6f7f9; border-radius: 6px; padding: 5px 8px; margin: 6px 0 2px; }
 
-/* --- 画面の案内 --- */
+/* --- 画面の案内・代わりに操作 --- */
+/* 案内の間は、アプリの小窓より手前に出す（小窓の中の場所も光らせ、吹き出しのボタンを押せるように） */
+.agent-layer.guiding { z-index: 2147483000; }
 /* 光らせる枠。周りを少し暗くする。押す操作は下の画面にそのまま届く */
 .agent-spot {
   position: fixed; border-radius: 8px; pointer-events: none;
@@ -142,12 +163,16 @@
   font-size: 13px; line-height: 1.55; color: #1f2430; pointer-events: auto; animation: agentCardIn .2s ease;
 }
 .agent-spot[hidden], .agent-guide[hidden], .agent-guide button[hidden] { display: none; }
-.agent-guide-say { white-space: pre-wrap; }
+.agent-guide-say { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* ミモが入れた値。長い文は、この枠の中でめくる */
+.agent-guide-values { max-height: min(28vh, 200px); overflow-y: auto; overscroll-behavior: contain; margin-top: 8px; padding: 7px 9px; border-radius: 8px; background: #f6f7f9; }
+.agent-guide-values[hidden] { display: none; }
 .agent-guide-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .agent-guide-actions button { border: 1px solid #d7dce4; background: #fff; color: #1f2430; border-radius: 8px; padding: 4px 11px; font-size: 12.5px; cursor: pointer; }
-.agent-guide-actions button:hover { background: #f8f9fb; }
-.agent-guide-next, .agent-guide-resume { order: 1; }
-.agent-guide-actions .agent-guide-next, .agent-guide-actions .agent-guide-resume { background: var(--agent-accent); border-color: var(--agent-accent); color: #fff; }
+.agent-guide-actions button:hover:not(:disabled) { background: #f8f9fb; }
+.agent-guide-actions button:disabled { opacity: .55; cursor: default; }
+.agent-guide-next, .agent-guide-resume, .agent-guide-press { order: 1; }
+.agent-guide-actions .agent-guide-next, .agent-guide-actions .agent-guide-resume, .agent-guide-actions .agent-guide-press { background: var(--agent-accent); border-color: var(--agent-accent); color: #fff; }
 .agent-msg.guide { border-left: 3px solid var(--agent-accent); padding-left: 9px; }
 @media (prefers-reduced-motion: reduce) {
   .agent-spot, .agent-guide { animation: none; }

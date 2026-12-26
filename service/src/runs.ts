@@ -265,6 +265,7 @@ export function toClientRun(plan: RunPlan, run: RunDef, m: Manifest): ClientRun 
       s.value = d.value;
       s.shown = { label: d.param.label, value: inWords(d.param, d.value) };
     }
+    if (d.step.do === "user" && !d.param) s.say = `ここはご自分でお願いします。\n${s.say}`; // in the middle of a run, it must be clear who presses
     if (i === list.length - 1 && d.step.do === "click" && plan.effect !== "view") s.commit = true;
     return s;
   });

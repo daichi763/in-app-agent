@@ -229,7 +229,7 @@ describe("what the widget gets", () => {
   it("has no last press of its own when the last step is the user's", () => {
     const run: RunDef = { ...NOTICE, steps: [NOTICE.steps[0], { page: "notices", target: "notices.save", say: "押します", do: "user" }] };
     const got = toClientRun(plan(run, {}), run, M_RUN);
-    expect(got.steps.at(-1)).toMatchObject({ do: "user", advance: "click" });
+    expect(got.steps.at(-1)).toMatchObject({ do: "user", advance: "click", say: "ここはご自分でお願いします。\n押します" });
     expect(got.steps.some((s) => s.commit)).toBe(false);
   });
 

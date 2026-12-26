@@ -42,10 +42,11 @@
     return (await fetching).token;
   }
 
-  /** Calls the service with the passport; on 401 fetches a new one and retries once. */
-  async function api(path, body) {
+  /** Calls the service with the passport; on 401 fetches a new one and retries once. opts: extra fetch options (keepalive). */
+  async function api(path, body, opts = {}) {
     const send = async (force) =>
       fetch(`${SERVICE}${path}`, {
+        ...opts,
         method: body === undefined ? "GET" : "POST",
         headers: { Authorization: `Bearer ${await freshToken(force)}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -264,6 +265,7 @@
   let queue = []; // 未処理の提案カード
   let viewing = null; // 見ているカードの id（位置ではなく id で持つ：届いた・消えたで位置がずれても見失わない）
   let cardBusy = false; // カードのボタンで通信している間は、切り替えない
+  let offer = null; // 計画カード・要望カード { kind: "plan" | "wish", card }。1枚だけで、queue（件数・‹ ›）には入れない
   let snoozedUntil = 0;
   let closeTimer = null;
   let leaving = false; // 「後で」を押してから隅に戻るまでの間
@@ -447,8 +449,8 @@
     if (leaving) return; // すでに「後で」で戻る途中
     clearTimeout(closeTimer);
     closeTimer = setTimeout(() => {
-      // 新しい提案が来た・応答中なら閉じない（その流れが次の閉じ方を決める）
-      if (mode !== "active" || queue.length || busy) return;
+      // 新しい提案が来た・計画や要望のカードが出ている・応答中なら閉じない（その流れが次の閉じ方を決める）
+      if (mode !== "active" || queue.length || offer || busy) return;
       // 入力中・カーソルを乗せている間は待ち、離れたら閉じる
       if (ui.panel.matches(":hover") || document.activeElement === ui.input) return scheduleClose(1500);
       goHome();
@@ -556,7 +558,7 @@
     queue.splice(i, 1);
     if (viewing === id) viewing = (queue[i] ?? queue[i - 1])?.id ?? null;
   }
-  const canMove = () => mode === "active" && !cardBusy && !leaving;
+  const canMove = () => mode === "active" && !cardBusy && !leaving && !offer;
   // 左右へ1枚。端・処理中・パネルが開いていないときは動かない。
   function move(step) {
     if (!canMove()) return false;
@@ -572,8 +574,9 @@
   // 数字・‹ ›・点を、カードを描き直さずに合わせる
   const MAX_DOTS = 10;
   function renderNav() {
-    const n = queue.length;
+    const n = offer ? 0 : queue.length; // 計画・要望のカードが出ている間は、提案カードを隠しておく
     const i = n ? queue.indexOf(current()) : -1;
+    ui.panel.classList.toggle("has-offer", !!offer);
     ui.progress.textContent = n > 1 ? `${i + 1} / ${n}` : "";
     ui.prev.hidden = ui.next.hidden = n <= 1;
     ui.prev.disabled = !canMove() || i <= 0;
@@ -640,6 +643,81 @@
       mascot.once("point", { wait: true });
     }
     ui.cardSlot.append(card);
+  }
+
+  // ---- 計画カード・要望カード ----
+  // 頼みごとへの答えとして出すカード。値と文は利用者の言葉が入るので、必ず textContent で入れる。
+  const OFFER = {
+    plan: {
+      title: (c) => c.title,
+      buttons: [["run", "代わりに操作する"], ["self", "自分で操作する"], ["stop", "やめる"]],
+      body: (c) => [node("ol", "agent-offer-steps", c.lines.map((t) => node("li", "", t))), ...c.notes.map((t) => node("div", "agent-offer-note", t))],
+      foot: (c) => c.effect,
+    },
+    wish: {
+      title: () => "運営に伝える内容",
+      buttons: [["send", "伝える"], ["no", "伝えない"]],
+      body: (c) => rows([{ label: "やりたいこと", value: c.wish }, { label: "使い道", value: c.purpose }]),
+      foot: () => "",
+    },
+  };
+  /** tag の要素。inside は文字（そのままの文字として入れる）か、子の要素の並び。 */
+  function node(tag, cls, inside = "") {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (typeof inside === "string") el.textContent = inside;
+    else el.append(...inside);
+    return el;
+  }
+  /** 名前と値の並び（値は長いことがある）。値が空のものは出さない。 */
+  const rows = (list) => list.filter((x) => x && x.value).map(({ label, value }) => node("div", "agent-row", [node("span", "agent-row-label", label), node("span", "agent-row-value", value)]));
+
+  /** カードを出す（前のカードは消える）。null なら片付ける。 */
+  function setOffer(next) {
+    offer = next;
+    ui.offer.replaceChildren();
+    renderNav();
+    if (!next) return;
+    const { title, buttons, body, foot } = OFFER[next.kind];
+    const opts = node("div", "agent-options", buttons.map(([id, label], i) => {
+      const b = node("button", i === 0 ? "primary" : "", label);
+      b.type = "button";
+      b.addEventListener("click", () => answerOffer(next, id));
+      return b;
+    }));
+    const end = foot(next.card);
+    ui.offer.append(node("div", "agent-card", [
+      node("div", "agent-card-title", title(next.card)),
+      node("div", "agent-offer-body", body(next.card)),
+      ...(end ? [node("div", "agent-offer-foot", end)] : []),
+      opts,
+    ]));
+    ui.log.scrollTop = ui.log.scrollHeight; // カードの分だけ低くなるので、最後の文が見えるように
+    if (mode === "active") mascot.once("point", { wait: true });
+  }
+  async function answerOffer(o, optionId) {
+    const buttons = ui.offer.querySelectorAll("button");
+    buttons.forEach((b) => (b.disabled = true));
+    let r;
+    let res;
+    try {
+      r = await api("/v1/choose", { proposalId: o.card.id, optionId });
+      res = await r.json();
+      if (!r.ok && !res.message) throw new Error(`choose ${r.status}`);
+    } catch {
+      addMsg("通信に失敗しました。少し待ってからもう一度お試しください。", "notice");
+      buttons.forEach((b) => (b.disabled = false));
+      return;
+    }
+    if (res.message) addMsg(res.message, r.ok ? "" : "notice");
+    if (r.status >= 500) return void buttons.forEach((b) => (b.disabled = false)); // もう一度押せる
+    if (offer !== o) return; // 待っている間に、新しいカードに替わった
+    setOffer(null);
+    if (res.kind === "guide") runGuide(res.guide);
+    if (res.kind === "run") {
+      const { run_id, ...g } = res.run;
+      runGuide(g, { moving: true, auto: { run_id, state: "going", restarts: 0, pressedLast: false, put: [] } });
+    }
   }
 
   // クレジットの知らせ（会社の管理者だけに、月に1回ずつ届く）。
@@ -888,6 +966,7 @@
     }
     let peekText = "";
     let guideToRun = null; // 届いた案内は、このきっかけが終わってから始める
+    let offerToShow = null; // 計画・要望のカードも、話し終えてから出す（途中で通信が切れても、届いた分は出す）
 
     try {
       const res = await api("/v1/turn", { trigger, view: currentView() });
@@ -922,6 +1001,7 @@
         if (e.type === "notice" || e.type === "error") addMsg(e.text, "notice");
         if (e.type === "budget") budgetNotice(e.kind, e.upgradeUrl);
         if (e.type === "guide") guideToRun = e.guide;
+        if (e.type === "plan" || e.type === "wish") offerToShow = { kind: e.type, card: e[e.type] };
         if (e.type === "replies") {
           clearOldReplies();
           repliesToShow = e.replies;
@@ -932,6 +1012,7 @@
     } finally {
       hideTyping();
       if (repliesToShow) showReplies(repliesToShow);
+      if (offerToShow) setOffer(offerToShow);
       saveLog(); // 流し込んだ文は、流し終えてから残す
       busy = false;
       ui.send.disabled = false;
@@ -988,7 +1069,8 @@
   // ---------- 画面の案内 ----------
   // 手順ごとに AI は呼ばない。画面を移し、場所を見つけて光らせ、押されたら（または［次へ］で）次へ進む。
   // run は1回の案内。step が変わる・一時停止する・終わるたびに run.seq を進め、待っている途中の古い処理を止める。
-  let guide = null; // { g, i, seq, els, asked, paused, advancing, done, logged, missed }
+  // auto があれば、下の「代わりに操作」。
+  let guide = null; // { g, i, seq, els, asked, paused, advancing, done, logged, missed, intro, auto }
   let watchTimer = null;
   const GUIDE_TEXT = {
     missing: "この画面では場所を示せませんでした",
@@ -1015,8 +1097,8 @@
       const run = guide;
       const at = i ?? run?.i;
       if (!run || run.done || at >= run.g.steps.length) return sessionStorage.removeItem(guideKey());
-      const { g, paused, logged, missed } = run;
-      sessionStorage.setItem(guideKey(), JSON.stringify({ g, i: at, paused, moving, logged: [...logged], missed: [...missed], at: Date.now() }));
+      const { g, paused, logged, missed, auto } = run;
+      sessionStorage.setItem(guideKey(), JSON.stringify({ g, i: at, paused, moving, logged: [...logged], missed: [...missed], auto, at: Date.now() }));
     } catch {
       // 残せなくても案内は続ける
     }
@@ -1039,72 +1121,100 @@
     leaving = false;
     hidePeek();
     ui.panel.classList.remove("open");
+    ui.layer.classList.add("guiding");
     mode = "guide";
     updateBadge();
     guide = {
       g, i: from?.i ?? 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false,
-      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []),
+      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []), intro: null, auto: from?.auto ?? null,
     };
+    const { auto } = guide;
+    if (auto?.pressedLast) return conclude(guide, endText(g)); // 押した直後に読み込み直された。もう一度は押さない
     watchTimer = setInterval(watchPage, 500);
-    // 読み込み直した先が手順の画面でなく、ミモが移したのでもなければ、利用者が自分で移った
-    if (from && (from.paused || (!from.moving && !onStepPage(g.steps[guide.i])))) pauseGuide();
+    // 読み込み直した先が手順の画面でなく、ミモが移したのでもなければ、利用者が自分で移った。
+    // 代行は、間が空いていたら勝手に動き出さず、続けるかを聞く。
+    const away = !!from && !from.moving && !onStepPage(g.steps[guide.i]);
+    const stale = !!auto && !!from.at && Date.now() - from.at > 60_000;
+    if (from?.paused || away || stale) pauseGuide();
+    else if (auto) resumeRun(from.moving);
     else showStep();
   }
+
+  /** 新しく動き始める。返り値は「まだこの続きが生きているか」。 */
+  function begin(run) {
+    const seq = ++run.seq;
+    return () => guide === run && run.seq === seq;
+  }
+  /** fn が何か返すまで、every ごとに最大 ms 待つ。途中で古くなったら（alive が false）すぐ戻る。 */
+  async function until(fn, ms, alive, every = 100) {
+    const end = Date.now() + ms;
+    for (;;) {
+      const r = fn();
+      if (r || Date.now() >= end) return r;
+      await sleep(every);
+      if (!alive()) return undefined;
+    }
+  }
+  function logStep(run) {
+    if (run.logged.has(run.i)) return;
+    run.logged.add(run.i);
+    addMsg(run.g.steps[run.i].say, "guide");
+  }
+  /** 手順の画面へ（違えばアプリに頼み、最大 5 秒待つ）。pressed: 前の段で押したところなので、アプリが自分で移るのを先に待つ。 */
+  async function reachPage(run, step, alive, pressed = false) {
+    if (!onStepPage(step)) {
+      run.asked = true;
+      saveGuide({ moving: true });
+      if (pressed && step.do !== "open" && run.g.steps[run.i - 1]?.advance === "click") await until(() => onStepPage(step), 3000, alive);
+      if (alive() && !onStepPage(step)) {
+        signal("mimo:navigate-request", { page: step.page.id });
+        await until(() => onStepPage(step), 5000, alive);
+      }
+    }
+    if (!alive() || !onStepPage(step)) return false;
+    run.asked = false;
+    return true;
+  }
+  /** 段の場所。ミモが押す・入れる段は、役割と名前が完全に同じものだけ。 */
+  const locateStep = (run, step = run.g.steps[run.i]) => locateTarget(step.target, document, !!run.auto && step.do !== "user");
 
   async function showStep() {
     const run = guide;
     if (!run) return;
-    const seq = ++run.seq;
-    const alive = () => guide === run && run.seq === seq;
+    const alive = begin(run);
     const step = run.g.steps[run.i];
     run.els = [];
     run.advancing = false;
     ui.spot.hidden = true;
-    if (!run.logged.has(run.i)) {
-      run.logged.add(run.i);
-      addMsg(step.say, "guide");
-    }
+    logStep(run);
     saveGuide();
-    // 2. 手順の画面へ（違えばアプリに頼み、最大 5 秒待つ）
-    if (!onStepPage(step)) {
-      run.asked = true;
-      saveGuide({ moving: true });
-      signal("mimo:navigate-request", { page: step.page.id });
-      const until = Date.now() + 5000;
-      while (!onStepPage(step) && Date.now() < until) {
-        await sleep(100);
-        if (!alive()) return;
-      }
-    }
     // 移れなかったら、いまの画面で探さない（似た名前の違うボタンを光らせないため）。見つからなかったとして文だけを出す。
     // 場所を探していないので、見つからなかった知らせは送らない。asked のままにして一時停止にもしない。
-    if (!onStepPage(step)) return notFound(run, step, false);
-    run.asked = false;
-    // 3. 場所を 200ms ごとに、最大 4 秒探す
-    const until = Date.now() + 4000;
+    const there = await reachPage(run, step, alive);
+    if (!alive()) return;
+    if (!there) return notFound(run, step, false);
+    // 場所を 200ms ごとに、最大 4 秒探す
     let els = [];
-    for (;;) {
-      els = locateTarget(step.target);
-      if (els.length || Date.now() >= until) break;
-      await sleep(200);
-      if (!alive()) return;
-    }
+    await until(() => (els = locateStep(run)).length, 4000, alive, 200);
     if (!alive()) return;
     if (!els.length) return notFound(run, step);
+    lightUp(run, els);
+    const last = run.i === run.g.steps.length - 1;
+    say(run.intro ?? step.say, { next: run.g.point || step.advance === "next", close: run.g.point && last, values: run.g.handed ? [step.shown] : [] });
+  }
+  function lightUp(run, els) {
     run.els = els;
     els[0].scrollIntoView({ block: "center" });
     reflow(true);
     mascot.once("point");
-    const last = run.i === run.g.steps.length - 1;
-    say(step.say, { next: run.g.point || step.advance === "next", close: run.g.point && last });
   }
 
   function notFound(run, step, report = true) {
     run.els = [];
     ui.spot.hidden = true;
-    say(`${step.say}\n${GUIDE_TEXT.missing}`, { next: true, close: run.g.point });
-    // 送るのは手順の id と番号だけ。指すだけの案内は手順ではないので送らない。
-    if (report && !run.g.point && !run.missed.has(run.i)) {
+    say(`${run.intro ?? step.say}\n${GUIDE_TEXT.missing}`, { next: true, close: run.g.point, values: run.g.handed ? [step.shown] : [] });
+    // 送るのは手順の id と番号だけ。指すだけの案内は手順ではないので送らない。quiet は段の番号が登録した手順と違うもの。
+    if (report && !run.g.point && !run.g.quiet && !run.missed.has(run.i)) {
       run.missed.add(run.i);
       saveGuide();
       api("/v1/guide-miss", { guide_id: run.g.id, step: run.i }).catch(() => {});
@@ -1113,14 +1223,18 @@
 
   function nextStep() {
     const run = guide;
-    if (!run || run.done) return;
+    if (!run) return;
+    if (run.done) return endGuide(true);
+    if (run.auto) return void (run.auto.state === "user" && advance(run));
     if (run.g.point) return endGuide(true);
     if (run.i + 1 >= run.g.steps.length) return finishGuide(run);
     run.i++;
+    run.intro = null;
     showStep();
   }
 
   function finishGuide(run) {
+    if (run.g.handed) return conclude(run, RUN_TEXT.check);
     run.done = true;
     saveGuide();
     run.seq++;
@@ -1134,28 +1248,33 @@
   function pauseGuide() {
     const run = guide;
     run.paused = true;
+    run.advancing = false;
+    if (run.auto) run.auto.state = "paused";
     run.seq++;
     run.els = [];
     ui.spot.hidden = true;
-    say(GUIDE_TEXT.moved, { resume: true });
+    say(run.auto ? RUN_TEXT.stopped : GUIDE_TEXT.moved, { resume: true });
     saveGuide();
   }
 
   /** Ends the guide. home: go back to the corner (false when something else takes over, such as the panel). */
   function endGuide(home = true) {
     if (!guide) return;
+    reportEnd(guide, guide.auto?.pressedLast ? "finished" : "stopped_by_user");
     guide.seq++;
     guide = null;
     saveGuide();
     clearInterval(watchTimer);
+    ui.layer.classList.remove("guiding");
     ui.spot.hidden = true;
     ui.guide.hidden = true;
     ui.guideSay.textContent = "";
+    ui.guideValues.replaceChildren();
     if (home) goHome();
     else mode = "home";
   }
 
-  // 7. 500ms ごと: ミモが頼んだのでないのに画面が違えば一時停止。場所が描き直されていたら合わせ直す。
+  // 500ms ごと: ミモが頼んだのでないのに画面が違えば一時停止。場所が描き直されていたら合わせ直す。
   function watchPage() {
     const run = guide;
     if (!run || run.paused || run.asked || run.advancing || run.done) return;
@@ -1163,12 +1282,14 @@
     if (run.els.some((el) => !el.isConnected)) reflow();
   }
 
-  // 4. 光らせた場所（範囲ならそのどれか）が押されたら 300ms 後に次へ。押す操作はそのままアプリに届く。
+  // 光らせた場所（範囲ならそのどれか）が押されたら 300ms 後に次へ。押す操作はそのままアプリに届く。
   document.addEventListener(
     "click",
     (e) => {
       const run = guide;
-      if (!run || run.paused || run.advancing || run.done || !run.els.length) return;
+      if (!run || run.advancing || run.done) return;
+      if (run.auto) return void (e.isTrusted && pressedByUser(run, e.target));
+      if (run.paused || !run.els.length) return;
       if (run.g.steps[run.i].advance !== "click" || !run.els.some((el) => el.contains(e.target))) return;
       run.advancing = true;
       const at = run.i;
@@ -1177,14 +1298,320 @@
     },
     true,
   );
+  // 戻る・進むで前の画面がそのまま出てきたとき、そこで覚えている進み具合は古い。タブの記録に合わせ直す。
+  addEventListener("pageshow", (e) => {
+    if (!e.persisted || !guide) return;
+    guide.auto = null; // 終わりは、もう知らせてあるか、記録から続けた先で知らせる
+    try {
+      const kept = sessionStorage.getItem(guideKey());
+      endGuide(true);
+      if (kept) sessionStorage.setItem(guideKey(), kept);
+      restoreGuide();
+    } catch {
+      endGuide(true); // 記録を読めない（残せていない）なら、続きはない
+    }
+  });
 
-  function say(text, { next = false, close = false, resume = false }) {
+  function say(text, { next = false, close = false, resume = false, stop = true, confirm = false, values = [] }) {
     ui.guideSay.textContent = text;
+    ui.guideValues.replaceChildren(...rows(values));
+    ui.guideValues.hidden = !ui.guideValues.firstChild;
+    ui.guideValues.scrollTop = 0;
     ui.guideNext.textContent = close ? "閉じる" : "次へ";
     ui.guideNext.hidden = !next;
     ui.guideResume.hidden = !resume;
+    ui.guideStop.hidden = !stop;
+    ui.guidePress.hidden = ui.guideSelf.hidden = !confirm;
+    ui.guidePress.disabled = ui.guideSelf.disabled = false;
     ui.guide.hidden = false;
     placeBubble(ui.spot.hidden ? null : spotBox());
+  }
+
+  // ---- 代わりに操作 ----
+  // 承認された計画を、案内と同じ枠・吹き出し・記録で1段ずつ進める。推測では押さない: 手順の画面で、役割と名前が
+  // 完全に同じ場所がちょうど1つあり、押せる状態のときだけ押す・入れる。そうでなければ、同じ段から案内に切り替える。
+  // 画面の中身はサービスへ送らない（送るのは run_id・結果の種類・段の番号だけ）。
+  //   auto = { run_id, state, restarts, pressedLast, put }
+  //   state … going（ミモが操作中）| user（この段は利用者）| confirm（最後のボタンの確認）| paused（止めた）
+  //   put … ミモが入れた欄の、段の番号。pressedLast … 最後のボタンを押した（二度と押さない）
+  const RUN_TEXT = {
+    stopped: "止めました。続けますか？",
+    yours: "この欄だけお願いします。",
+    differs: "この先は、画面が手順と違うため代わりに操作できません。",
+    changed: "画面の内容が計画と違うため、押していません。",
+    refused: "確認できなかったため、押していません。",
+    yourTurn: "ここからはご自分でお願いします。",
+    byHand: "画面の様子を確かめてから、ご自分で押してください。",
+    check: "画面で結果をご確認ください。",
+  };
+  /** 終わりの文。うまくいったかは画面にしかないので「できました」とは言わない。 */
+  function endText({ steps, download }) {
+    const last = steps.at(-1);
+    return last.do === "click" ? `［${last.target.locator.name}］を押しました。${download ? "ダウンロードをご確認ください。" : RUN_TEXT.check}` : RUN_TEXT.check;
+  }
+  /** 終わりを1回だけ知らせる。ページが移る途中でも届くようにする。 */
+  function reportEnd(run, outcome) {
+    if (!run.auto || run.auto.ended) return;
+    run.auto.ended = true;
+    api("/v1/run/end", { run_id: run.auto.run_id, outcome, step: run.i }, { keepalive: true }).catch(() => {});
+  }
+  /** 終わりの文を出し、少ししたら隅へ戻る。 */
+  function conclude(run, text) {
+    reportEnd(run, "finished");
+    run.done = true;
+    run.seq++;
+    run.els = [];
+    saveGuide(); // 値の入った記録を消す
+    ui.spot.hidden = true;
+    addMsg(text, "guide");
+    say(text, { next: true, close: true, stop: false });
+    mascot.once("notify");
+    setTimeout(() => guide === run && endGuide(true), 8000);
+  }
+
+  /** いま操作してよい場所。手順の画面で、完全に同じものがちょうど1つ、押せる状態のときだけ。 */
+  function ready(run) {
+    const step = run.g.steps[run.i];
+    const [el, more] = onStepPage(step) ? locateStep(run, step) : [];
+    if (!el || more) return null;
+    if (!pressable(el)) el.scrollIntoView({ block: "center" }); // 画面の外へ出ていることがある
+    return pressable(el) ? el : null;
+  }
+  /** いまの段と同じ画面が続いている、最初の段。 */
+  function pageStart(run) {
+    const { steps } = run.g;
+    let k = run.i;
+    while (k > 0 && steps[k - 1].page.id === steps[k].page.id) k--;
+    return k;
+  }
+  /**
+   * この画面でミモが入れた欄が、すべて見えて計画の値のままなら null。
+   * 見えないものがあれば { at: その画面の最初の段, gone: true }、値だけが違えば { at: 違う欄の段, gone: false }。
+   */
+  function offPlan(run) {
+    const { steps } = run.g;
+    const from = pageStart(run);
+    let off = null;
+    for (const k of run.auto.put.filter((x) => x >= from && x < run.i)) {
+      const els = locateStep(run, steps[k]);
+      if (els.length !== 1) return { at: from, gone: true };
+      if (!hasValue(els[0], steps[k].do, steps[k].value)) off ??= { at: k, gone: false };
+    }
+    return off;
+  }
+
+  /** ミモがいまの段をする。resumed: 止まったあと・読み込み直したあとの最初の段。 */
+  async function autoStep({ resumed = false } = {}) {
+    const run = guide;
+    const { auto, i } = run;
+    const { steps } = run.g;
+    const step = steps[i];
+    const alive = begin(run);
+    auto.state = "going";
+    run.els = [];
+    run.advancing = false;
+    ui.spot.hidden = true;
+    logStep(run);
+    say(step.say, {});
+    saveGuide();
+    const there = await reachPage(run, step, alive, !resumed);
+    if (!alive()) return;
+    if (!there) return handOver(run, "mismatch", RUN_TEXT.differs);
+    if (step.do === "open") return advance(run);
+
+    let els = [];
+    await until(() => (els = locateStep(run, step)).length, 4000, alive, 200);
+    if (!alive()) return;
+    if (!els.length) {
+      // 続きから始めたのに場所がない: 前に押して開いたもの（小窓など）が閉じているので、その画面の最初から
+      const at = pageStart(run);
+      if (resumed && steps.slice(at, i).some((s) => s.advance === "click")) return restart(run, { at, gone: true });
+      return handOver(run, "mismatch", RUN_TEXT.differs);
+    }
+    lightUp(run, els);
+    if (step.do === "user") return askUser(run, step);
+    await sleep(800); // どこを触るかが見えるように
+    if (!alive()) return;
+
+    if (step.do === "click" && i === steps.length - 1) {
+      const el = await lastPlace(run, alive);
+      if (el) step.commit ? askPress(run, step, el) : press(run, el);
+      return;
+    }
+    const el = await until(() => ready(run), 4000, alive); // 描き直しや、読み込み中の膜が消えるのを待つ
+    if (!alive()) return;
+    if (!el) return handOver(run, "mismatch", RUN_TEXT.differs);
+    if (step.do === "click") return press(run, el);
+
+    if (!putValue(el, step.do, step.value)) return askUser(run, step);
+    auto.put = [...auto.put.filter((k) => k !== i), i];
+    saveGuide();
+    await sleep(300);
+    if (!alive()) return;
+    els = locateStep(run, step);
+    if (els.length !== 1) return handOver(run, "mismatch", RUN_TEXT.differs);
+    if (!hasValue(els[0], step.do, step.value)) {
+      auto.put = auto.put.filter((k) => k !== i);
+      return askUser(run, step);
+    }
+    advance(run);
+  }
+  function advance(run) {
+    if (run.i + 1 >= run.g.steps.length) return conclude(run, endText(run.g));
+    run.i++;
+    autoStep();
+  }
+  /** 押す。先に「次の段から」（最後なら「押した」）と残すので、止めても読み込み直しても、同じ場所を二度は押さない。 */
+  async function press(run, el) {
+    const last = run.i + 1 >= run.g.steps.length;
+    leaveStep(run, last);
+    const alive = begin(run);
+    el.click();
+    await sleep(last ? 800 : 300); // 最後は、押した操作でページが読み込み直されるのを待つ（記録が残り、start が終わりを出す）
+    if (!alive()) return;
+    if (last) conclude(run, endText(run.g));
+    else autoStep();
+  }
+  function leaveStep(run, last) {
+    run.advancing = true; // この間のクリックは、ミモが押したもの
+    if (last) run.auto.pressedLast = true;
+    else run.i++;
+    saveGuide({ moving: true });
+  }
+
+  /** この段は利用者にお願いする。ミモが入れられなかった欄なら、入れてほしい値も見せる。 */
+  function askUser(run, step) {
+    run.auto.state = "user";
+    saveGuide();
+    const mine = step.do !== "user";
+    say(mine ? RUN_TEXT.yours : step.say, { next: step.advance === "next", values: mine ? [step.shown] : [] });
+  }
+  /** 利用者が画面のどこかを押した。お願いした場所なら次へ、最後のボタンなら、そこで終わり（ミモは押さない）。 */
+  function pressedByUser(run, at) {
+    const { steps } = run.g;
+    const step = steps[run.i];
+    const last = steps.at(-1);
+    const hit = (s) => onStepPage(s) && locateStep(run, s).some((el) => el.contains(at));
+    if (run.auto.state === "user" && step.advance === "click" && hit(step)) {
+      const end = run.i + 1 >= steps.length;
+      leaveStep(run, end);
+      const alive = begin(run);
+      setTimeout(() => alive() && (end ? conclude(run, endText(run.g)) : autoStep()), end ? 800 : 300);
+    } else if (last.do === "click" && hit(last)) {
+      reportEnd(run, "handed_over");
+      conclude(run, RUN_TEXT.check);
+    }
+  }
+
+  /** 最後のボタンを押してよい場所。入れた欄がすべて計画のままでなければ、押さずに案内へ切り替えて null。 */
+  async function lastPlace(run, alive) {
+    const began = Date.now();
+    let off = null;
+    const el = await until(() => {
+      off = offPlan(run);
+      return off ? Date.now() - began > 1000 && "off" : ready(run);
+    }, 4000, alive);
+    if (!alive()) return null;
+    if (off) handOver(run, "handed_over", RUN_TEXT.changed);
+    else if (!el) handOver(run, "mismatch", RUN_TEXT.differs);
+    return off ? null : el;
+  }
+  /** 最後のボタンの前で止まり、内容を見せて聞く。 */
+  function askPress(run, step, el) {
+    run.auto.state = "confirm";
+    run.els = [el];
+    saveGuide();
+    reflow();
+    const values = run.auto.put.map((k) => run.g.steps[k].shown);
+    say(`${values.length ? "この内容で" : ""}［${step.target.locator.name}］を押します。`, { confirm: true, values });
+  }
+  /** ［押す］: 欄を確かめ、サービスに認めてもらい、もう一度確かめてから押す。返事がなければ押さない。 */
+  async function pressConfirmed() {
+    const run = guide;
+    if (run?.auto?.state !== "confirm") return;
+    ui.guidePress.disabled = ui.guideSelf.disabled = true;
+    const alive = begin(run);
+    if (!(await lastPlace(run, alive))) return;
+    let allowed = false;
+    try {
+      const res = await Promise.race([api("/v1/run/commit", { run_id: run.auto.run_id }), sleep(10_000)]);
+      allowed = !!res?.ok && (await res.json()).ok === true;
+    } catch {
+      // 認められたか分からないので、押さない
+    }
+    if (!alive()) return;
+    if (!allowed) return handOver(run, "handed_over", RUN_TEXT.refused, { instead: RUN_TEXT.byHand });
+    const el = await lastPlace(run, alive);
+    if (el) press(run, el);
+  }
+
+  /** 代行をやめ、at の段から案内として続ける（押すのも入れるのも利用者）。why は先に言う理由、instead は段の文の代わり。 */
+  function handOver(run, outcome, why, { at = run.i, instead } = {}) {
+    reportEnd(run, outcome);
+    const { id, title, steps } = run.g;
+    const kept = steps.map((_, k) => k).filter((k) => steps[k].do !== "open"); // 「開くだけ」の段は、案内では次の段が兼ねる
+    const i = kept.findIndex((k) => k >= at);
+    if (i < 0) return conclude(run, why);
+    run.auto = null;
+    run.g = { id, title, quiet: true, handed: true, steps: kept.map((k) => steps[k]) };
+    run.logged = new Set(kept.flatMap((k, n) => (run.logged.has(k) ? [n] : [])));
+    run.i = i;
+    const lead = instead ? why : `${why}${RUN_TEXT.yourTurn}`; // だれが押すのかを、はっきりさせる
+    run.intro = why ? `${lead}\n${instead ?? run.g.steps[i].say}` : null;
+    if (why) {
+      addMsg(instead ? run.intro : lead, "guide");
+      say(run.intro, {});
+    }
+    showStep();
+  }
+  /**
+   * 続きの始め方（［続ける］・読み込み直し）。ミモが入れた欄が計画のままなら同じ段から。
+   * 見えない（小窓が閉じた）ならその画面の最初の段から、値だけが違うならその欄から、1回だけやり直す。
+   */
+  async function resumeRun(moving = false) {
+    const run = guide;
+    const step = run.g.steps[run.i];
+    const alive = begin(run);
+    run.auto.state = "going";
+    say(step.say, {});
+    const there = await reachPage(run, step, alive, moving);
+    if (!alive()) return;
+    if (!there) return handOver(run, "mismatch", RUN_TEXT.differs);
+    await until(() => !offPlan(run), 2000, alive);
+    if (!alive()) return;
+    const off = offPlan(run);
+    if (off) restart(run, off);
+    else autoStep({ resumed: true });
+  }
+  function restart(run, { at, gone }) {
+    // 値だけが違うときは画面がそのままなので、途中に押した段があると、同じ場所を二度押すことになる
+    const twice = !gone && run.g.steps.slice(at, run.i).some((s) => s.advance === "click");
+    if (run.auto.restarts > 0 || twice) return gone ? handOver(run, "mismatch", RUN_TEXT.differs, { at }) : handOver(run, "handed_over", RUN_TEXT.changed);
+    run.auto.restarts++;
+    run.auto.put = run.auto.put.filter((k) => k < at);
+    run.i = at;
+    autoStep();
+  }
+
+  // 操作中（going）に利用者が画面に触れたら止まる。ミモの部品の上と、ミモ自身が出した知らせ（isTrusted でない）は数えない。
+  const MODIFIERS = ["Shift", "Control", "Alt", "Meta", "CapsLock"];
+  for (const type of ["pointerdown", "keydown", "input"]) {
+    addEventListener(
+      type,
+      (e) => {
+        const run = guide;
+        if (!run?.auto || run.done || !e.isTrusted) return;
+        if (e.key === "Escape" && !e.isComposing) {
+          // ミモだけを止める（開いている小窓を、アプリに閉じさせない）
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return endGuide(true);
+        }
+        if (run.auto.state !== "going" || run.auto.pressedLast || e.target?.closest?.(".agent-layer") || MODIFIERS.includes(e.key)) return;
+        pauseGuide();
+      },
+      true,
+    );
   }
 
   // ---- 位置: 枠・キャラクター・吹き出し ----
@@ -1211,7 +1638,7 @@
   function reflow(move = false) {
     const run = guide;
     if (!run) return;
-    if (run.els.length && run.els.some((el) => !el.isConnected)) run.els = locateTarget(run.g.steps[run.i].target); // アプリが描き直した
+    if (run.els.some((el) => !el.isConnected)) run.els = locateStep(run); // アプリが描き直した
     const box = run.els.length ? union(run.els) : null;
     if (box) {
       Object.assign(ui.spot.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
@@ -1331,8 +1758,17 @@
   ui.guideResume.addEventListener("click", () => {
     if (!guide) return;
     guide.paused = false;
-    showStep(); // 手順の画面へ戻るところからやり直す
+    if (guide.auto) resumeRun();
+    else showStep(); // 手順の画面へ戻るところからやり直す
   });
+  ui.guidePress.addEventListener("click", pressConfirmed);
+  ui.guideSelf.addEventListener("click", () => guide?.auto && handOver(guide, "handed_over"));
+  // アプリの小窓には、外を押すと閉じるものがある。案内・代行の間は、ミモの吹き出しを押したことをアプリに伝えず、
+  // 入力中の欄からフォーカスも動かさない。
+  for (const type of ["pointerdown", "mousedown", "touchstart", "click", "focusin"]) {
+    ui.layer.addEventListener(type, (e) => mode === "guide" && e.stopPropagation(), { passive: true });
+  }
+  ui.guide.addEventListener("mousedown", (e) => e.preventDefault());
   const resume = async () => {
     if (mode === "guide") endGuide(false); // 案内の途中にキャラクターを押したら、案内をやめてパネルを開く
     snoozedUntil = 0;
@@ -1340,7 +1776,7 @@
     if (mode === "active") return void activate(); // 「後で」で戻る途中なら取り消す
     await activate();
     const hello = "何かお手伝いしましょうか？ 使い方やデータのことなど、何でも聞いてください。";
-    if (!queue.length && [...ui.log.querySelectorAll(".agent-msg")].at(-1)?.textContent !== hello) addMsg(hello);
+    if (!queue.length && !offer && [...ui.log.querySelectorAll(".agent-msg")].at(-1)?.textContent !== hello) addMsg(hello);
     renderCard();
     ui.input.focus({ preventScroll: true });
   };
@@ -1370,6 +1806,10 @@
         enqueue(s.openProposals ?? [], false);
         updateBadge();
         scheduleWake(s.wakeIn);
+        // 計画・要望のカード。両方あれば、あとから出したほう（番号が大きい）
+        const cards = ["plan", "wish"].filter((k) => s[k]).map((kind) => ({ kind, card: s[kind] }));
+        const [newest] = cards.sort((a, b) => Number(b.card.id.slice(1)) - Number(a.card.id.slice(1)));
+        if (newest) setOffer(newest);
       }
     } catch {
       // 次のきっかけで取り戻す
@@ -1403,6 +1843,7 @@
         </div>
         <div class="agent-log" aria-live="polite"></div>
         <button class="agent-newer" type="button" hidden>新しい発言 ↓</button>
+        <div class="agent-offer" aria-live="polite"></div>
         <div class="agent-card-slot" tabindex="-1"></div>
         <div class="agent-dots" aria-hidden="true"></div>
         <form class="agent-input">
@@ -1419,21 +1860,25 @@
       </button>
       <div class="agent-guide" role="status" hidden>
         <div class="agent-guide-say"></div>
+        <div class="agent-guide-values" hidden></div>
         <div class="agent-guide-actions">
           <button class="agent-guide-resume" type="button" hidden>続ける</button>
           <button class="agent-guide-next" type="button" hidden>次へ</button>
+          <button class="agent-guide-press" type="button" hidden>押す</button>
+          <button class="agent-guide-self" type="button" hidden>自分で押す</button>
           <button class="agent-guide-stop" type="button">やめる</button>
         </div>
       </div>`;
     document.body.append(layer);
     const $ = (s) => layer.querySelector(s);
     return {
-      layer, panel: $(".agent-panel"), log: $(".agent-log"), newer: $(".agent-newer"), cardSlot: $(".agent-card-slot"),
+      layer, panel: $(".agent-panel"), log: $(".agent-log"), newer: $(".agent-newer"), offer: $(".agent-offer"), cardSlot: $(".agent-card-slot"),
       progress: $(".agent-progress"), prev: $(".agent-prev"), next: $(".agent-next"), dots: $(".agent-dots"), mode: $(".agent-mode"), later: $(".agent-later"),
       form: $(".agent-input"), input: $(".agent-input input"), send: $(".agent-input button"),
       peek: $(".agent-peek"), char: $(".agent-char"), badge: $(".agent-badge"), anim: $(".agent-anim"),
-      spot: $(".agent-spot"), guide: $(".agent-guide"), guideSay: $(".agent-guide-say"),
+      spot: $(".agent-spot"), guide: $(".agent-guide"), guideSay: $(".agent-guide-say"), guideValues: $(".agent-guide-values"),
       guideNext: $(".agent-guide-next"), guideStop: $(".agent-guide-stop"), guideResume: $(".agent-guide-resume"),
+      guidePress: $(".agent-guide-press"), guideSelf: $(".agent-guide-self"),
     };
   }
 })();
