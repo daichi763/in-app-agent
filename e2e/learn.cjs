@@ -272,6 +272,24 @@ async function main() {
         expect(csv.startsWith("期間,2026-11-01,2026-11-30,"), `CSV の1行目: ${csv.split("\r\n")[0]}`);
       });
     });
+
+    await check("L8. 手順と結び付いたミモのボタンが管理画面に出て、外せる", async () => {
+      await openGuide("（学習）お知らせを作る");
+      expect(await admin.locator("#guide-tie").isHidden(), "結び付きのない手順に、結び付きが出ている");
+      await openGuide("（学習）日報のリマインドを送る");
+      const tie = await admin.locator("#guide-tie").innerText();
+      expect(tie.includes("リマインドを送る — 日報の未提出者にリマインドを送る。") && tie.includes("［自分で操作する］"), `結び付き: ${tie}`);
+      const writing = "（学習）日報のリマインドを送る（書きかけ）";
+      await admin.locator("#guide-title").fill(writing);
+      await admin.locator("#guide-untie").click();
+      await admin.locator("#message", { hasText: "結び付きを外しました。" }).waitFor({ timeout: 5000 });
+      expect(await admin.locator("#guide-tie").isHidden(), "外したのに、結び付きが残っている");
+      expect((await admin.locator("#guide-title").inputValue()) === writing, "外したら、書きかけの題名が消えた");
+      await openGuide("（学習）お知らせを作る");
+      await openGuide("（学習）日報のリマインドを送る");
+      expect(await admin.locator("#guide-tie").isHidden(), "開き直すと、結び付きが戻っている");
+      expect((await row("（学習）日報のリマインドを送る").innerText()).includes("使用中"), "結び付きを外したら、手順が使えなくなった");
+    });
   } catch (e) {
     if (process.env.E2E_SHOT) await admin.screenshot({ path: process.env.E2E_SHOT, fullPage: true }).catch(() => {});
     // E2E_LOG=<file>: the service's and the mock's whole output goes there.
@@ -281,7 +299,7 @@ async function main() {
     stopAll();
   }
   const failed = results.filter(([ok]) => !ok).length;
-  const total = 7;
+  const total = 8;
   console.log(`\n${results.length - failed}/${total} 通過`);
   process.exit(failed || results.length < total ? 1 : 0);
 }

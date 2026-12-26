@@ -38,6 +38,8 @@ select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line
 #guide-detail { border-top: 1px solid var(--line); margin-top: 16px; }
 #guide-detail label { display: block; margin-top: 10px; font-size: 13px; }
 #guide-detail input[type="text"], #guide-detail textarea { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+#guide-tie { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px 12px; margin-top: 12px; }
+#guide-tie-name { margin: 0; font-weight: 600; }
 #guide-steps { padding-left: 20px; }
 #guide-steps li { margin: 10px 0; }
 #guide-steps .where { color: var(--muted); font-size: 13px; }

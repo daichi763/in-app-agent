@@ -1,7 +1,7 @@
 // What a learning run checks, and how the checked results change the guides (spec 9.4).
 // approved: kept as is, kept with the draft's places, replaced by its draft for review, or set aside.
 // disabled: never touched. Anything else: the draft, verified or with the reason it was not.
-import type { Env, Manifest } from "./contract";
+import type { ActionDef, Env, Manifest } from "./contract";
 import { rowToGuide, rowToTarget, type Guide, type GuideRow, type Target, type TargetRow } from "./guides";
 import type { Draft, DraftGuide } from "./learn-draft";
 
@@ -55,8 +55,20 @@ export function planChecks(existing: { guides: Guide[]; targets: Map<string, Tar
   return items;
 }
 
-/** Writes the run's outcome in one batch. */
-export async function applyLearning(env: Env, appId: string, version: string, draft: Draft | null, results: Map<string, CheckResult>, now: number): Promise<LearnSummary> {
+/** Writes the run's outcome in one batch. actions: the app's, for the words of the buttons its guides are tied to. */
+export async function applyLearning(
+  env: Env,
+  appId: string,
+  version: string,
+  draft: Draft | null,
+  results: Map<string, CheckResult>,
+  now: number,
+  actions: ActionDef[] = [],
+): Promise<LearnSummary> {
+  const labelOf = (name: string | null | undefined) => {
+    const a = actions.find((x) => x.name === name);
+    return a ? [a.button_label_hint, a.description].filter(Boolean).join(" — ") : null;
+  };
   const [gr, tr] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM guides WHERE app_id = ?").bind(appId),
     env.DB.prepare("SELECT * FROM guide_targets WHERE app_id = ?").bind(appId),
@@ -95,12 +107,12 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
   const writeDraft = (g: DraftGuide, verified: boolean, note: string | null) => {
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, note, status_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?9, ?9)
+        `INSERT INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, note, status_at, updated_at, related_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?9, ?9, ?12)
          ON CONFLICT (app_id, id) DO UPDATE SET title = excluded.title, phrases = excluded.phrases, steps = excluded.steps, pages = excluded.pages,
-           related_action = excluded.related_action, status = 'draft', learned_version = excluded.learned_version, learned_at = excluded.learned_at,
+           related_action = excluded.related_action, related_label = excluded.related_label, status = 'draft', learned_version = excluded.learned_version, learned_at = excluded.learned_at,
            verified_version = excluded.verified_version, note = excluded.note, status_at = excluded.status_at, updated_at = excluded.updated_at`,
-      ).bind(appId, g.id, g.title, JSON.stringify(g.phrases), JSON.stringify(g.steps), JSON.stringify([...new Set(g.steps.map((s) => s.page))]), g.related_action, version, now, verified ? version : null, note),
+      ).bind(appId, g.id, g.title, JSON.stringify(g.phrases), JSON.stringify(g.steps), JSON.stringify([...new Set(g.steps.map((s) => s.page))]), g.related_action, version, now, verified ? version : null, note, labelOf(g.related_action)),
     );
     for (const s of g.steps) {
       const t = drafted.get(s.target);
@@ -116,7 +128,7 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
       summary.kept++;
       setBoxes(asIs);
       g.steps.forEach((s) => keep.add(s.target));
-      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, status_at = ? WHERE app_id = ? AND id = ?").bind(version, now, appId, g.id));
+      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, status_at = ?, related_label = ? WHERE app_id = ? AND id = ?").bind(version, now, labelOf(g.related_action), appId, g.id));
       continue;
     }
     const moved = result(g.id, "approved_with_draft_places");
@@ -127,7 +139,9 @@ export async function applyLearning(env: Env, appId: string, version: string, dr
         const t = drafted.get(s.target);
         if (t) placeTargets.set(t.id, t);
       }
-      stmts.push(env.DB.prepare("UPDATE guides SET verified_version = ?, note = NULL, status_at = ? WHERE app_id = ? AND id = ?").bind(version, now, appId, g.id));
+      stmts.push(
+        env.DB.prepare("UPDATE guides SET verified_version = ?, note = NULL, status_at = ?, related_label = ? WHERE app_id = ? AND id = ?").bind(version, now, labelOf(g.related_action), appId, g.id),
+      );
       continue;
     }
     if (asIs.unsure) {

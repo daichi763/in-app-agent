@@ -44,7 +44,7 @@ export const EMPTY_GUIDES: GuideSet = { guides: [], targets: new Map() };
 export type GuideRow = {
   id: string; title: string; phrases: string; steps: string; pages: string; related_action: string | null; status: GuideStatus;
   learned_version: string | null; learned_at: number | null; verified_version: string | null; status_at: number; updated_at: number;
-  note?: string | null;
+  note?: string | null; related_label?: string | null;
 };
 export type TargetRow = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: string };
 
@@ -237,7 +237,9 @@ export type AdminGuideRow = {
 };
 export type AdminGuideDetail = Omit<AdminGuideRow, "steps" | "run"> & {
   phrases: string[];
+  /** The Mimo button whose card also starts this guide, and that button's words (null until a learning has kept them). */
   related_action: string | null;
+  related_label: string | null;
   steps: {
     page: string;
     target: { id: string; label: string; description: string; kind: "one" | "scope"; box: { x: number; y: number; w: number; h: number } | null } | null;
@@ -249,7 +251,8 @@ export type AdminGuideDetail = Omit<AdminGuideRow, "steps" | "run"> & {
   }[];
   run: AdminRun | null;
 };
-export type GuidePatch = { status?: "approved" | "disabled"; title?: string; phrases?: string[]; says?: string[] };
+/** related_action: null takes the tie to a button off; only learning ties one. */
+export type GuidePatch = { status?: "approved" | "disabled"; title?: string; phrases?: string[]; says?: string[]; related_action?: null };
 
 export const GUIDE_LIMITS = { say: 60, title: 40, phrases: 10, phrase: 40 } as const;
 
@@ -322,6 +325,7 @@ export async function adminGuideDetail(env: Env, appId: string, id: string, now:
     note: r.note ?? null,
     phrases: g.phrases,
     related_action: g.related_action ?? null,
+    related_label: r.related_label ?? null,
     steps: g.steps.map((s, i) => {
       const t = byId.get(s.target);
       return {
@@ -361,6 +365,7 @@ export async function adminGuideUpdate(
   if (patch.status !== undefined) sets.push("status = ?", "status_at = ?"), binds.push(patch.status, now);
   if (patch.title !== undefined) sets.push("title = ?"), binds.push(patch.title);
   if (patch.phrases !== undefined) sets.push("phrases = ?"), binds.push(JSON.stringify(patch.phrases));
+  if (patch.related_action === null) sets.push("related_action = NULL", "related_label = NULL");
   if (patch.says !== undefined) sets.push("steps = ?"), binds.push(JSON.stringify(steps.map((s, i) => ({ ...s, say: patch.says![i] }))));
   await env.DB.prepare(`UPDATE guides SET ${sets.join(", ")} WHERE app_id = ? AND id = ?`).bind(...binds, appId, id).run();
   return "ok";

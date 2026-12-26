@@ -134,6 +134,11 @@
     $("#guide-detail").hidden = true;
   }
 
+  function renderTie() {
+    $("#guide-tie").hidden = !detail.related_action;
+    $("#guide-tie-name").textContent = `結び付いたミモのボタン: ${detail.related_label || detail.related_action}`;
+  }
+
   function renderGuide() {
     const st = statusOf(detail);
     $("#guide-detail-title").textContent = `${detail.title}（${st.text}）`;
@@ -141,6 +146,7 @@
     $("#guide-note").hidden = !detail.note;
     $("#guide-title").value = detail.title;
     $("#guide-phrases").value = detail.phrases.join("\n");
+    renderTie();
     $("#guide-steps").replaceChildren(
       ...detail.steps.map((s) => {
         const li = document.createElement("li");
@@ -501,7 +507,21 @@
   );
   $("#guide-use").addEventListener("click", () => patchGuide({ status: "approved" }, "使うにしました。アプリの版で確かめた手順だけが利用者に出ます。"));
   $("#guide-off").addEventListener("click", () => patchGuide({ status: "disabled" }, "使わないにしました。"));
-
+  // 結び付きだけを変える。書きかけの題名や一言は、そのまま残す。
+  $("#guide-untie").addEventListener("click", async () => {
+    const b = $("#guide-untie");
+    b.disabled = true;
+    try {
+      const { related_action, related_label } = await api("PATCH", { related_action: null }, guidePath());
+      detail = { ...detail, related_action, related_label };
+      renderTie();
+      say("結び付きを外しました。", "ok");
+    } catch (e) {
+      say(e.message, "error");
+    } finally {
+      b.disabled = false;
+    }
+  });
 
   // ---------- アカウント（クレジット） ----------
   const STATE = { ok: "利用中", on_purchase: "購入分を利用中", stopped_no_credits: "クレジット切れ", stopped_cap: "上限に到達" };

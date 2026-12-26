@@ -136,6 +136,21 @@ it("edits the title, phrases and says, and a status change moves status_at", asy
   expect(kept.updated_at).toBeGreaterThan(10);
 });
 
+it("shows which of Mimo's buttons a guide is tied to, and takes the tie off", async () => {
+  await seedGuides();
+  expect(await (await g("GET", "/shiftnote/remind")).json<any>()).toMatchObject({ related_action: "send_report_reminders", related_label: null }); // written before the words were kept
+  await env.DB.prepare("UPDATE guides SET related_label = 'リマインドを送る — 日報の未提出者にリマインドを送る。' WHERE app_id = 'shiftnote' AND id = 'remind'").run();
+  expect(await (await g("GET", "/shiftnote/remind")).json<any>()).toMatchObject({ related_label: "リマインドを送る — 日報の未提出者にリマインドを送る。" });
+  const r = await g("PATCH", "/shiftnote/remind", { related_action: null });
+  expect(r.status).toBe(200);
+  expect(await r.json<any>()).toMatchObject({ related_action: null, related_label: null, status: "approved", title: "日報のリマインドを送る", phrases: ["日報を催促したい"] });
+  expect(await env.DB.prepare("SELECT related_action, related_label, status_at FROM guides WHERE app_id = 'shiftnote' AND id = 'remind'").first()).toEqual({ related_action: null, related_label: null, status_at: 10 });
+  // Only learning ties a guide to a button.
+  const back = await g("PATCH", "/shiftnote/remind", { related_action: "send_report_reminders" });
+  expect(back.status).toBe(400);
+  expect((await back.json<any>()).error).toMatch(/外す/);
+});
+
 it("refuses edits past the limits, says that do not match the steps, and statuses the admin cannot set", async () => {
   await seedGuides();
   for (const bad of [

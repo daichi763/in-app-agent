@@ -122,6 +122,10 @@ it("learnPrompt lists the guides and places that already exist, and the set-asid
   expect(p.system).toMatch(/すでにある手順と同じ作業は、同じ id/);
 });
 
+it("learnPrompt ties a guide to a button only when it does the same for the same people", () => {
+  expect(P.system).toMatch(/related_action には、[^\n]*相手も結果も同じ[^\n]*似ているだけ[^\n]*null/);
+});
+
 it("fakeDraft checks the draft like the AI's", () => {
   expect(fakeDraft(JSON.stringify(DRAFT), M)).toEqual({ draft: DRAFT, usage: [], model: "fake" });
   expect(() => fakeDraft("{}", M)).toThrow(LearnError);

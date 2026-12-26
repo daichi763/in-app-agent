@@ -108,6 +108,11 @@
         <input id="guide-title" type="text" maxlength="40">
         <label for="guide-phrases">言い換え（1行に1つ、10個まで）</label>
         <textarea id="guide-phrases" rows="3"></textarea>
+        <div id="guide-tie" hidden>
+          <p id="guide-tie-name"></p>
+          <p class="hint">このボタンのカードで［自分で操作する］を選ぶと、この手順が始まります。相手や結果が違う作業なら、外してください。外しても、言葉で頼まれたときの案内はそのまま使えます。</p>
+          <div class="row"><button id="guide-untie" type="button" class="secondary">結び付きを外す</button></div>
+        </div>
         <ol id="guide-steps"></ol>
         <p class="hint">場所と順番はここでは直せません（学び直すと変わります）。</p>
         <div class="row">

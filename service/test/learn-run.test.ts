@@ -268,6 +268,13 @@ it("a version users met only before the run was asked for is not learned after i
   expect(log.drafts).toBe(1);
 });
 
+it("a guide tied to one of Mimo's buttons is saved with the words of that button", async () => {
+  await queue();
+  const tied: Draft = { ...DRAFT, guides: [{ ...DRAFT.guides[0], related_action: "approve_time_corrections" }] };
+  await runAll(E, deps({ draft: async () => ({ draft: tied, usage: [], model: "claude-opus-5-5" }) }).d);
+  expect(await env.DB.prepare("SELECT related_action, related_label FROM guides WHERE id = 'approve'").first()).toEqual({ related_action: "approve_time_corrections", related_label: "打刻修正を承認する" });
+});
+
 it("a stage counts as tried before it runs, so one cut off three times fails the run", async () => {
   await queue();
   let during = -1;

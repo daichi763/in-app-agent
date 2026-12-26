@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
+import type { ActionDef } from "../src/contract";
 import type { Guide, Target } from "../src/guides";
 import type { Draft } from "../src/learn-draft";
 import { recordMiss } from "../src/guides";
@@ -12,12 +13,12 @@ const NEW: Target = { ...OLD, locator: { role: "button", name: "承認する" } 
 const STEP = { page: "attendance", target: "attendance.approve", say: "承認したい行の［承認］を押します", advance: "click" as const };
 
 async function putGuide(id: string, status: Guide["status"], over: Record<string, unknown> = {}) {
-  const g = { title: `題名 ${id}`, phrases: [], steps: [STEP], verified_version: "v1", ...over };
+  const g = { title: `題名 ${id}`, phrases: [], steps: [STEP], related_action: null, verified_version: "v1", ...over };
   await env.DB.prepare(
     `INSERT OR REPLACE INTO guides (app_id, id, title, phrases, steps, pages, related_action, status, learned_version, learned_at, verified_version, status_at, updated_at)
-     VALUES ('shiftnote', ?, ?, ?, ?, '["attendance"]', NULL, ?, 'v1', 1, ?, 1, 1)`,
+     VALUES ('shiftnote', ?, ?, ?, ?, '["attendance"]', ?, ?, 'v1', 1, ?, 1, 1)`,
   )
-    .bind(id, g.title, JSON.stringify(g.phrases), JSON.stringify(g.steps), status, g.verified_version)
+    .bind(id, g.title, JSON.stringify(g.phrases), JSON.stringify(g.steps), g.related_action, status, g.verified_version)
     .run();
 }
 async function putTarget(t: Target) {
@@ -37,6 +38,39 @@ beforeEach(async () => {
   await env.DB.prepare("DELETE FROM guides").run();
   await env.DB.prepare("DELETE FROM guide_targets").run();
   await putTarget(OLD);
+});
+
+// ---------- the tie to one of Mimo's buttons ----------
+
+const ACTIONS: ActionDef[] = [
+  { name: "send_notice", description: "従業員にお知らせ（短い文）を送る。", params: {}, button_label_hint: "本人に連絡する" },
+  { name: "approve", description: "打刻修正を承認する", params: {} },
+];
+const tie = async (id: string) => env.DB.prepare("SELECT related_action, related_label FROM guides WHERE app_id = 'shiftnote' AND id = ?").bind(id).first();
+
+it("a tie is saved with the button's words, for the person who reviews it", async () => {
+  const drafts = [dg("a", { related_action: "send_notice" }), dg("b", { related_action: "approve" }), dg("c")];
+  await applyLearning(env, "shiftnote", "v2", draftOf(drafts), new Map([["a:draft", pass()], ["b:draft", fail()], ["c:draft", pass()]]), NOW, ACTIONS);
+  expect(await tie("a")).toEqual({ related_action: "send_notice", related_label: "本人に連絡する — 従業員にお知らせ（短い文）を送る。" });
+  expect(await tie("b")).toEqual({ related_action: "approve", related_label: "打刻修正を承認する" });
+  expect(await tie("c")).toEqual({ related_action: null, related_label: null });
+});
+
+it("a guide in use keeps its tie, with the button's words of the new version", async () => {
+  await putGuide("ok", "approved", { related_action: "send_notice" });
+  await putGuide("moved", "approved", { related_action: "approve" });
+  await putGuide("gone", "approved", { related_action: "no_longer_there" });
+  const r = new Map([["ok:approved", pass()], ["moved:approved", fail()], ["moved:approved_with_draft_places", pass()], ["gone:approved", pass()]]);
+  await applyLearning(env, "shiftnote", "v2", draftOf([]), r, NOW, ACTIONS);
+  expect(await tie("ok")).toEqual({ related_action: "send_notice", related_label: "本人に連絡する — 従業員にお知らせ（短い文）を送る。" });
+  expect(await tie("moved")).toEqual({ related_action: "approve", related_label: "打刻修正を承認する" });
+  expect(await tie("gone")).toEqual({ related_action: "no_longer_there", related_label: null });
+});
+
+it("a tie a person took off a guide in use does not come back with the next learning", async () => {
+  await putGuide("ok", "approved");
+  await applyLearning(env, "shiftnote", "v2", draftOf([dg("ok", { related_action: "send_notice" })]), new Map([["ok:approved", pass()], ["ok:draft", pass()]]), NOW, ACTIONS);
+  expect(await tie("ok")).toEqual({ related_action: null, related_label: null });
 });
 
 it("an approved guide that still works stays approved on the new version", async () => {

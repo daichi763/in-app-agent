@@ -210,6 +210,10 @@ export function parseGuidePatch(b: unknown): GuidePatch | { error: string } {
     if (!Array.isArray(x.says) || !x.says.every((s) => text(s, GUIDE_LIMITS.say))) return { error: `吹き出しの一言は1〜${GUIDE_LIMITS.say}文字にしてください。` };
     out.says = (x.says as string[]).map((s) => s.trim());
   }
+  if (x.related_action !== undefined) {
+    if (x.related_action !== null) return { error: "ミモのボタンとの結び付きは、外すことだけできます。" };
+    out.related_action = null;
+  }
   if (!Object.keys(out).length) return { error: "変える項目がありません。" };
   return out;
 }

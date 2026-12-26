@@ -231,7 +231,7 @@ export async function learnStep(env: Env, deps: LearnDeps, appId: string): Promi
       const version = m.version;
       const runs = state.locked === false ? null : (state.run_results ?? []);
       const results = foundInReplay(new Map(Object.entries(state.results ?? {})), runs);
-      const summary = await applyLearning(env, appId, version, state.draft ?? null, results, now);
+      const summary = await applyLearning(env, appId, version, state.draft ?? null, results, now, m.actions);
       if (m.allow_run === true) Object.assign(summary, runs ? await applyRuns(env, appId, version, runs, state.draft?.bad_runs ?? [], now) : { runs_skipped: true });
       await env.DB.prepare("UPDATE learn_runs SET status = 'done', state = NULL, summary = ?, finished_at = ?, attempts = 0 WHERE id = ?")
         .bind(JSON.stringify(summary), now, run.id)
