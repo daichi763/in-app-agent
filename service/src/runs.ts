@@ -28,6 +28,7 @@ export type GuideParam = {
   /** A field of several lines. */
   long?: true;
 };
+export const KIND_WORDS: Record<GuideParam["kind"], string> = { text: "文字", date: "日付", month: "月", choice: "選択", bool: "はい・いいえ" };
 export type RunDef = { guide_id: string; steps: RunStep[]; params: GuideParam[]; targets: Target[]; effect: RunEffect; download: boolean; verified_version: string };
 export type RunValues = Record<string, string | boolean>;
 export type RunPlan = {

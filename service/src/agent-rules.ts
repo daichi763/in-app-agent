@@ -138,7 +138,7 @@ export async function runRulesTurn(ctx: {
       const g = manifest ? matchGuide(trigger.text, set) : undefined;
       if (g && manifest) {
         await say(emit, `一緒にやりましょう。「${g.title}」をご案内します。`, typing);
-        return emit({ type: "guide", guide: toClientGuide(g, set, manifest) });
+        return emit({ type: "guide", guide: toClientGuide(g, set, manifest, { asked: true }) });
       }
       const help = ctx.helpUrl ? `ヘルプセンター（${ctx.helpUrl}）をご覧ください。` : "ヘルプセンターをご覧ください。";
       if (ctx.reason === "no_credits" || ctx.reason === "cap") return say(emit, `${STOPPED_ANSWER[ctx.reason]}${help}`, typing);

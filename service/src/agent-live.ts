@@ -267,7 +267,7 @@ export async function runLiveTurn(ctx: {
     if (u.name === "start_guide") {
       const g = guides.guides.find((x) => x.id === input.guide_id);
       if (!g) return result("guide_id は一覧にある手順の id にしてください。", true);
-      say({ type: "guide", guide: toClientGuide(g, guides, m) });
+      say({ type: "guide", guide: toClientGuide(g, guides, m, { asked: true }) });
       return result(`案内を始めました（${g.title}）。手順は画面の上で進むので、続けて説明しないでください。`);
     }
     if (u.name === "find_place") {

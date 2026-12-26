@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Manifest } from "../src/contract";
 import { findPlaces, guideForAction, loadGuideSet, matchGuide, recordMiss, toClientGuide, type Guide, type Target } from "../src/guides";
-import { GUIDES, M } from "./fixtures";
+import { GUIDES, GUIDES_WITH_RUNS, M, M_RUN } from "./fixtures";
 
 const allPages = M.pages;
 const m = (version: string, pages: Manifest["pages"]): Manifest => ({ ...M, version, pages });
@@ -65,6 +65,18 @@ it("drops a guide whose step names a target on another page", async () => {
   await put({ id: "f_other_page", steps: [{ page: "attendance", target: "shifts.contact", say: "x", advance: "click" }] });
   const set = await loadGuideSet(env, "shiftnote", m("v1", allPages));
   expect(set.guides.map((g) => g.id)).toEqual(["ok"]);
+});
+
+it("a careful guide the user asked for in words says first that Mimo only shows where", () => {
+  const LEAD = "大切な操作のため、場所のご案内だけします。";
+  const of = (id: string, over: Partial<Guide> = {}): Guide => ({ ...GUIDES_WITH_RUNS.guides.find((g) => g.id === id)!, ...over });
+  const asked = (g: Guide) => toClientGuide(g, GUIDES_WITH_RUNS, M_RUN, { asked: true });
+  expect(asked(of("delete_notice")).lead).toBe(LEAD);
+  expect(asked(of("create_notice"))).not.toHaveProperty("lead");
+  // A card's 「自分で操作する」: the user chose to do it, so there is nothing to explain.
+  expect(toClientGuide(of("delete_notice"), GUIDES_WITH_RUNS, M_RUN)).not.toHaveProperty("lead");
+  // The operator allowed Mimo to do this one, whatever its title sounds like.
+  expect(asked(of("export_reports", { title: "請求前チェックを CSV で書き出す" }))).not.toHaveProperty("lead");
 });
 
 it("builds the widget's shape with page names and paths from the manifest", async () => {

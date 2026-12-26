@@ -3,7 +3,7 @@ import { runRulesTurn, type RulesReason } from "../src/agent-rules";
 import type { AgentEvent, AttentionItem, AttentionList, Trigger } from "../src/contract";
 import { declineProposal, snoozeProposal, SNOOZE_MS, type ProposalStore } from "../src/proposals";
 import type { GuideSet } from "../src/guides";
-import { GUIDES, M } from "./fixtures";
+import { GUIDES, GUIDES_WITH_RUNS, M_RUN } from "./fixtures";
 
 const gap: AttentionItem = {
   id: "gap:s1", kind: "shift_gap", priority: "high", title: "12/16 早番に欠員 1名", facts: "伊藤さんから欠勤連絡",
@@ -25,7 +25,7 @@ const tc: AttentionItem = {
 const rep: AttentionItem = { id: "rep:e1", kind: "reports", priority: "low", title: "日報未提出 1名", facts: "鈴木さん", suggested_actions: [{ action: "send_report_reminders", label: "リマインドを送る", params: { employee_ids: ["e1"] } }], page: "reports" };
 
 async function run(trigger: Trigger, items: AttentionItem[], store: ProposalStore, reason: RulesReason = "no_ai", guides?: () => Promise<GuideSet>) {
-  const loader = guides && (async () => ({ set: await guides(), manifest: M }));
+  const loader = guides && (async () => ({ set: await guides(), manifest: M_RUN }));
   const events: AgentEvent[] = [];
   const list: AttentionList = { items, total: items.length };
   await runRulesTurn({ trigger, userName: "森", attention: async () => list, store, emit: (e) => events.push(e), reason, helpUrl: "https://help.test", typingMs: 0, guides: loader });
@@ -146,6 +146,11 @@ it("a question that fits a guide starts it, with or without credits", async () =
     expect(r.text).toBe("一緒にやりましょう。「打刻修正を承認する」をご案内します。");
     expect(r.events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "approve_corrections", title: "打刻修正を承認する" } });
   }
+});
+
+it("without the AI too, a careful operation opens the guide with why Mimo only shows where", async () => {
+  const r = await run({ kind: "user_message", text: "お知らせを削除したい" }, [], newStore(), "no_ai", async () => GUIDES_WITH_RUNS);
+  expect(r.events.find((e) => e.type === "guide")).toMatchObject({ guide: { id: "delete_notice", lead: "大切な操作のため、場所のご案内だけします。" } });
 });
 
 it("a question that fits no guide gets the usual answer", async () => {

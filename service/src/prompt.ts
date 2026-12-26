@@ -4,10 +4,9 @@ import type { Manifest, Page, Proposal, Trigger, View } from "./contract";
 import { redact } from "./redact";
 import { SOURCE_ID_MAX } from "./proposals";
 import { REPLY_LIMITS } from "./replies";
-import type { GuideSet } from "./guides";
-import type { GuideParam } from "./runs";
+import { CAREFUL_LEAD, isCareful, type GuideSet } from "./guides";
+import { KIND_WORDS } from "./runs";
 import { WISH_MAX } from "./requests";
-import { isSensitive } from "./sensitive";
 
 export type Tool = {
   name: string;
@@ -40,8 +39,7 @@ ${ways.map((w, i) => `${i + 1}. ${w}`).join("\n")}`;
 /** Only ids, titles and phrases: places and step text never go to the AI. Empty without guides, so the prompt stays the same. */
 function guideSection(set?: GuideSet): string {
   if (!set?.guides.length) return "";
-  // A run the operator allowed was seen to change nothing, whatever its title sounds like.
-  const careful = set.guides.filter((g) => isSensitive(g.title) && !set.runs?.has(g.id));
+  const careful = set.guides.filter((g) => isCareful(g, set));
   const list = set.guides.map((g) => `- ${g.id}: ${g.title}${careful.includes(g) ? "（大切な操作）" : ""}${g.phrases.length ? `（言い換え: ${g.phrases.join("、")}）` : ""}`).join("\n");
   return `
 
@@ -50,10 +48,8 @@ function guideSection(set?: GuideSet): string {
 - 文で答えれば足りる質問（用語の意味、数字の確認、1つの操作で済むもの）には案内を出さない。
 - 合う手順がなければ文で答える。関係する場所があれば find_place で探し、見つかれば point_at で一か所だけ指してよい。
 - 「やり方を知りたい」は案内、「やってほしい」は propose_actions のボタン${set.runs?.size ? "か propose_run の計画カード" : ""}。
-${careful.length ? "- 「大切な操作」の手順を頼まれたら、「大切な操作のため、場所のご案内だけします。」と添えて start_guide で案内する。\n" : ""}${list}`;
+${careful.length ? `- 「大切な操作」の手順を頼まれたら、「${CAREFUL_LEAD}」と添えて start_guide で案内する。\n` : ""}${list}`;
 }
-
-const KIND_WORDS: Record<GuideParam["kind"], string> = { text: "文字", date: "日付", month: "月", choice: "選択", bool: "はい・いいえ" };
 
 /** The guides Mimo may operate itself, with their conditions. Empty without any: the model never hears of a tool it does not have. */
 function runSection(set?: GuideSet): string {

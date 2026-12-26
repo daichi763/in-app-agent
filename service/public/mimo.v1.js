@@ -1140,9 +1140,11 @@
     ui.layer.classList.add("guiding");
     mode = "guide";
     updateBadge();
+    const i = from?.i ?? 0;
     guide = {
-      g, i: from?.i ?? 0, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false,
-      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []), intro: null, auto: from?.auto ?? null, loaded: () => true,
+      g, i, seq: 0, els: [], asked: false, paused: false, advancing: false, done: false,
+      logged: new Set(from?.logged ?? []), missed: new Set(from?.missed ?? []), intro: g.lead && i === 0 ? `${g.lead}\n${g.steps[0].say}` : null, auto: from?.auto ?? null,
+      loaded: () => true,
     };
     const { auto } = guide;
     if (auto?.pressedLast) return conclude(guide, endText(g)); // 押した直後に読み込み直された。もう一度は押さない

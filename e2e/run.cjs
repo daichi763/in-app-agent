@@ -478,6 +478,9 @@ async function main() {
         const before = (await (await fetch(`${APP}/api/state`)).json()).state.notices.some((n) => n.id === "n1");
         await ask(page, "お知らせを削除したい");
         await says(page, "消したい行の［削除］を押します");
+        // 話した窓は案内が始まると閉じるので、代わりにはしないことを、吹き出しでも先に言う
+        const first = await saying(page);
+        expect(first.startsWith("大切な操作のため、場所のご案内だけします。\n消したい行の［削除］を押します"), `最初の吹き出し: ${first}`);
         same(await page.locator(".agent-offer .agent-card").count(), 0, "カードの数");
         expect(await lit(page, "[data-notice-delete]"), "［削除］が光っていない");
         await sleep(1500);

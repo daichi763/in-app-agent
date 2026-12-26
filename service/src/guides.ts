@@ -3,6 +3,7 @@
 // manifest's current version, on pages the user can see, with every target present on its page.
 import type { Env, Manifest, Passport } from "./contract";
 import { adminRun, loadRuns, type AdminRun, type RunDef, type RunEffect } from "./runs";
+import { isSensitive } from "./sensitive";
 
 export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
 export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox" | "date";
@@ -28,6 +29,8 @@ export type GuideSet = { guides: Guide[]; targets: Map<string, Target>; runs?: M
 export type ClientGuide = {
   id: string;
   title: string;
+  /** Said before the first step's words, in the same balloon. */
+  lead?: string;
   point?: true;
   /** Its steps are not the stored guide's: a place not found is not reported. */
   quiet?: true;
@@ -109,11 +112,19 @@ export async function loadGuideSet(env: Env, appId: string, m: Manifest): Promis
   return runs.size ? { guides, targets, runs } : { guides, targets };
 }
 
-/** The widget's shape: page names and paths from the user's manifest, no status or learning fields. */
-export function toClientGuide(g: Guide, set: GuideSet, m: Manifest): ClientGuide {
+/** An operation Mimo only points at. A run the operator allowed was seen to change nothing, whatever its title sounds like. */
+export const isCareful = (g: Guide, set: GuideSet): boolean => isSensitive(g.title) && !set.runs?.has(g.id);
+export const CAREFUL_LEAD = "大切な操作のため、場所のご案内だけします。";
+
+/**
+ * The widget's shape: page names and paths from the user's manifest, no status or learning fields.
+ * asked: the user asked for it in words. The chat closes as a guide starts, so the balloon says why Mimo only points.
+ */
+export function toClientGuide(g: Guide, set: GuideSet, m: Manifest, { asked = false } = {}): ClientGuide {
   return {
     id: g.id,
     title: g.title,
+    ...(asked && isCareful(g, set) ? { lead: CAREFUL_LEAD } : {}),
     steps: g.steps.map((s) => {
       const p = m.pages.find((x) => x.id === s.page)!;
       const t = set.targets.get(s.target)!;

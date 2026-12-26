@@ -406,6 +406,14 @@ it("start_guide sends the guide to the widget and tells the AI to stop explainin
   expect(r.calls[0].system.map((b: any) => b.text).join("")).toContain("# 画面の案内（start_guide に使う）");
 });
 
+it("start_guide on a careful operation opens the guide with why Mimo only shows where: the chat closes as it starts", async () => {
+  const start = async (guide_id: string) =>
+    (await turn({ kind: "user_message", text: "お知らせを消したい" }, [msg([use("g1", "start_guide", { guide_id })], "tool_use"), msg([], "end_turn")], { guides: GUIDES_WITH_RUNS, manifest: M_RUN }))
+      .events.find((e) => e.type === "guide");
+  expect(await start("delete_notice")).toMatchObject({ guide: { id: "delete_notice", lead: "大切な操作のため、場所のご案内だけします。" } });
+  expect(await start("approve_corrections")).not.toHaveProperty("guide.lead");
+});
+
 it("refuses an unknown guide or a target outside the offered guides", async () => {
   const r = await turn({ kind: "user_message", text: "案内して" },
     [msg([use("g1", "start_guide", { guide_id: "nope" }), use("g2", "point_at", { target_id: "x.y" })], "tool_use"), msg([text("すみません。")], "end_turn")], { guides: set });
