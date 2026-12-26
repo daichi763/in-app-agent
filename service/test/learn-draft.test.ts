@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Driver, Step } from "../src/drivers";
-import { draftWithAi, fakeDraft, learnPrompt, LearnError, LEARN_LIMITS, SAVE_DRAFT_TOOL, validateDraft, type Draft } from "../src/learn-draft";
-import { M } from "./fixtures";
+import { draftWithAi, fakeDraft, learnPrompt, LearnError, LEARN_LIMITS, SAVE_DRAFT_TOOL, saveDraftTool, validateDraft, type Draft } from "../src/learn-draft";
+import type { Explored } from "../src/run-draft";
+import { EXPORT, M, M_RUN, NOTICE } from "./fixtures";
 
 const DRAFT: Draft = {
   targets: [
@@ -124,4 +125,94 @@ it("learnPrompt lists the guides and places that already exist, and the set-asid
 it("fakeDraft checks the draft like the AI's", () => {
   expect(fakeDraft(JSON.stringify(DRAFT), M)).toEqual({ draft: DRAFT, usage: [], model: "fake" });
   expect(() => fakeDraft("{}", M)).toThrow(LearnError);
+});
+
+// ---------- 代わりに操作 ----------
+
+const BOX = { x: 1, y: 2, w: 3, h: 4 };
+const EXPLORED: Explored = {
+  notices: [
+    {
+      press: { role: "button", name: "お知らせを作る", near: "お知らせ" },
+      items: [
+        { role: "textbox", name: "題名", near: "お知らせを作る", mark: null, count: 1, box: BOX },
+        { role: "textbox", name: "本文", near: "連絡先 090-1234-5678", mark: null, count: 1, box: BOX, long: true },
+      ],
+      shot: "BBBB",
+    },
+    { press: { role: "button", name: "絞り込み", near: "" }, items: [{ role: "button", name: "適用", near: "", mark: "apply", count: 1, box: BOX }], shot: null },
+  ],
+};
+const SCANS = [{ page: "notices", scan: { title: "お知らせ", items: [{ ...ITEM, name: "題名を探す", long: true as const }] }, jpeg: "AAAA" }];
+const RUN = { guide_id: NOTICE.guide_id, steps: NOTICE.steps, params: NOTICE.params.map(({ long: _, ...p }) => p) };
+const WITH_RUNS = {
+  targets: NOTICE.targets,
+  guides: [{ id: "create_notice", title: "お知らせを作る", phrases: [], related_action: null, steps: [{ page: "notices", target: "notices.create", say: "押します", advance: "click" }] }],
+  runs: [RUN, { ...RUN, guide_id: "nothing" }],
+};
+
+it("an app that did not agree gets the same prompt, tool and draft as before", () => {
+  expect(saveDraftTool(M)).toBe(SAVE_DRAFT_TOOL);
+  expect(saveDraftTool({ ...M, allow_run: false })).toBe(SAVE_DRAFT_TOOL);
+  expect(learnPrompt(M, [], SCANS, undefined, EXPLORED)).toEqual(learnPrompt(M, [], [{ ...SCANS[0], scan: { ...SCANS[0].scan, items: [{ ...ITEM, name: "題名を探す" }] } }]));
+  expect(learnPrompt(M, [], []).system).not.toMatch(/代わりに|runs/);
+  expect(validateDraft({ ...DRAFT, runs: [RUN] }, M)).toEqual(DRAFT);
+});
+
+it("an app that agreed is asked for runs, with more room for places", () => {
+  const tool = saveDraftTool(M_RUN);
+  const props = tool.input_schema.properties as Record<string, any>;
+  expect(tool).toMatchObject({ name: "save_draft", input_schema: { required: ["targets", "guides", "runs"] } });
+  expect(props.guides).toEqual((SAVE_DRAFT_TOOL.input_schema.properties as any).guides);
+  expect(props.runs.items.required).toEqual(["guide_id", "steps", "params"]);
+  expect(props.targets.maxItems).toBe(80);
+  const p = learnPrompt(M_RUN, [], []);
+  expect(p.system.startsWith(learnPrompt(M, [], []).system)).toBe(true);
+  for (const s of ["runs", "押すと出る場所", "利用者ごとに変わる値だけ", "会社ごとに違うもの", "［はい］", "データが変わるかどうかは書かない"]) expect(p.system).toContain(s);
+  const many = (n: number) => ({ targets: Array.from({ length: n }, (_, i) => ({ ...EXPORT.targets[0], id: `t${i}` })), guides: [] });
+  expect(validateDraft(many(80), M_RUN)).not.toHaveProperty("error");
+  expect(validateDraft(many(81), M_RUN)).toHaveProperty("error");
+  expect(validateDraft(many(40), M)).not.toHaveProperty("error");
+  expect(validateDraft(many(41), M)).toHaveProperty("error");
+});
+
+it("lists what each press opened, names only, with the pictures after the pages'", () => {
+  const p = learnPrompt(M_RUN, [], SCANS, undefined, EXPLORED);
+  const part = p.text.slice(p.text.indexOf("## 押すと出る場所"));
+  expect(p.text.indexOf("## 押すと出る場所")).toBeGreaterThan(p.text.indexOf("## 各画面の場所の一覧"));
+  expect(part).toMatch(/### 画面 notices で［お知らせを作る］（button・お知らせ）を押したあと（画面写真 2 枚目）\n\[\{"role":"textbox","name":"題名"/);
+  expect(part).toMatch(/### 画面 notices で［絞り込み］（button）を押したあと\n/);
+  expect(part).toContain('"long":true');
+  expect(part).toContain('"mark":"apply"');
+  expect(part).not.toContain("090-1234-5678");
+  expect(part).not.toContain('"box"');
+  expect(p.images.map((i) => i.data)).toEqual(["AAAA", "BBBB"]);
+  expect(learnPrompt(M_RUN, [], SCANS).text).toMatch(/## 押すと出る場所[^\n]*\n（なし）/);
+});
+
+it("a wrong run is set aside and the guides stay; a run may name a guide the app already has", () => {
+  const { runs: _, ...guidesOnly } = WITH_RUNS;
+  const d = validateDraft(WITH_RUNS, M_RUN) as Draft;
+  expect(d).toMatchObject(guidesOnly);
+  expect(d.runs).toEqual([{ ...RUN, targets: NOTICE.targets }]);
+  expect(d.bad_runs).toEqual([{ guide_id: "nothing", reason: expect.stringMatching(/手順/) }]);
+  expect((validateDraft(WITH_RUNS, M_RUN, ["nothing"]) as Draft).runs).toHaveLength(2);
+  expect(validateDraft(guidesOnly, M_RUN)).toEqual({ ...guidesOnly, runs: [], bad_runs: [] });
+});
+
+it("the AI's draft and the fixed one are checked against the guides the app already has", async () => {
+  const known = { guides: [{ id: "nothing", title: "前の手順", status: "approved" }], targets: [] };
+  const p = learnPrompt(M_RUN, [], [], known);
+  const { d, calls } = fakeDriver([step({ toolUses: [{ id: "c1", name: "save_draft", input: WITH_RUNS }] })]);
+  const r = await draftWithAi(d, "claude-opus-5-5", p, M_RUN);
+  expect(calls[0].tools).toEqual([saveDraftTool(M_RUN)]);
+  expect(r.draft.runs!.map((x) => x.guide_id)).toEqual(["create_notice", "nothing"]);
+  expect(fakeDraft(JSON.stringify(WITH_RUNS), M_RUN, p.known).draft.runs).toHaveLength(2);
+  expect(fakeDraft(JSON.stringify(WITH_RUNS), M_RUN).draft.runs).toHaveLength(1);
+});
+
+it("the same places serve several runs", () => {
+  const d = validateDraft({ targets: [...EXPORT.targets, ...NOTICE.targets], guides: WITH_RUNS.guides, runs: [RUN] }, M_RUN) as Draft;
+  expect(d.runs![0].targets).toEqual(NOTICE.targets);
+  expect(d.targets).toHaveLength(8);
 });

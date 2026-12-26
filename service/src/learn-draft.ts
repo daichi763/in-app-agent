@@ -6,12 +6,16 @@ import type { Driver, ImagePart, ToolResult } from "./drivers";
 import { GUIDE_LIMITS, type GuideStep, type Role, type Target } from "./guides";
 import type { Tool } from "./prompt";
 import { redact } from "./redact";
+import { exploredPart, listed, RUN_LIMITS, RUN_SYSTEM, RUNS_SCHEMA, validateRuns, type BadRun, type Explored, type RunDraft } from "./run-draft";
 
-export type ScanItem = { role: Role; name: string; near: string; mark: string | null; count: number; box: { x: number; y: number; w: number; h: number } };
+/** long: a field of several lines. */
+export type ScanItem = { role: Role; name: string; near: string; mark: string | null; count: number; long?: true; box: { x: number; y: number; w: number; h: number } };
 export type ScanPageResult = { title: string; items: ScanItem[] };
 export type DraftGuide = { id: string; title: string; phrases: string[]; steps: GuideStep[]; related_action: string | null };
-export type Draft = { targets: Target[]; guides: DraftGuide[] };
-export type LearnPrompt = { system: string; text: string; images: ImagePart[] };
+/** runs, bad_runs: only for an app that lets Mimo operate its screens. */
+export type Draft = { targets: Target[]; guides: DraftGuide[]; runs?: RunDraft[]; bad_runs?: BadRun[] };
+/** known: the guides the app already has, which a run may name too. */
+export type LearnPrompt = { system: string; text: string; images: ImagePart[]; known: string[] };
 export type Drafted = { draft: Draft; usage: Usage[]; model: string };
 
 export const LEARN_LIMITS = { guides: 10, steps: 8, targets: 40 } as const;
@@ -40,11 +44,12 @@ const str = (v: unknown, min: number, max: number): v is string => typeof v === 
 const optStr = (v: unknown, max: number) => v === undefined || str(v, 1, max);
 
 /** Checks the shape, the limits and every reference. The error is one sentence that says how to fix it. */
-export function validateDraft(raw: unknown, m: Manifest): Draft | { error: string } {
+export function validateDraft(raw: unknown, m: Manifest, known: string[] = []): Draft | { error: string } {
   if (!isObj(raw) || !Array.isArray(raw.targets) || !Array.isArray(raw.guides)) return { error: "下書きの形が違います。targets と guides の配列を入れてください。" };
   const pages = new Set(m.pages.map((p) => p.id));
   const actions = new Set(m.actions.map((a) => a.name));
-  if (raw.targets.length > LEARN_LIMITS.targets) return { error: `場所は${LEARN_LIMITS.targets}件までにしてください。` };
+  const maxTargets = m.allow_run === true ? RUN_LIMITS.targets : LEARN_LIMITS.targets;
+  if (raw.targets.length > maxTargets) return { error: `場所は${maxTargets}件までにしてください。` };
   if (raw.guides.length > LEARN_LIMITS.guides) return { error: `手順は${LEARN_LIMITS.guides}件までにしてください。` };
 
   const targets = new Map<string, Target>();
@@ -96,7 +101,9 @@ export function validateDraft(raw: unknown, m: Manifest): Draft | { error: strin
     if (ra !== null && (typeof ra !== "string" || !actions.has(ra))) return { error: `手順「${g.id}」の related_action「${String(ra)}」はマニフェストの操作にありません。` };
     guides.push({ id: g.id, title: g.title, phrases: g.phrases as string[], steps, related_action: ra });
   }
-  return { targets: [...targets.values()], guides };
+  const draft: Draft = { targets: [...targets.values()], guides };
+  if (m.allow_run !== true) return draft;
+  return { ...draft, ...validateRuns(raw.runs, targets, new Set([...known, ...ids]), m) };
 }
 
 const S = (description: string, extra: Record<string, unknown> = {}) => ({ type: "string", description, ...extra });
@@ -166,6 +173,16 @@ export const SAVE_DRAFT_TOOL: Tool = {
   eager_input_streaming: true,
 };
 
+/** The tool for this app: with runs once the app lets Mimo operate its screens. */
+export function saveDraftTool(m: Manifest): Tool {
+  if (m.allow_run !== true) return SAVE_DRAFT_TOOL;
+  const { targets, guides } = SAVE_DRAFT_TOOL.input_schema.properties as Record<string, object>;
+  return {
+    ...SAVE_DRAFT_TOOL,
+    input_schema: { ...SAVE_DRAFT_TOOL.input_schema, required: ["targets", "guides", "runs"], properties: { targets: { ...targets, maxItems: RUN_LIMITS.targets }, guides, runs: RUNS_SCHEMA } },
+  };
+}
+
 const SYSTEM = `あなたは業務アプリの使い方を学び、利用者を画面で案内する手順を作る。
 渡されるもの: アプリのマニフェスト（説明・画面・用語・操作）、ヘルプ記事、学習用アカウントで見た各画面の「押せる・入力できる場所の一覧」と画面写真。
 作るもの:
@@ -189,7 +206,10 @@ export function learnPrompt(
   help: HelpArticle[],
   scans: { page: string; scan: ScanPageResult; jpeg: string }[],
   known: KnownGuides = { guides: [], targets: [] },
+  explored: Explored = {},
 ): LearnPrompt {
+  const runs = m.allow_run === true;
+  const opened = runs ? exploredPart(explored, scans.length) : { lines: [], shots: [] };
   const using = known.guides.filter((g) => g.status !== "disabled");
   const setAside = known.guides.filter((g) => g.status === "disabled");
   const lines = [
@@ -218,9 +238,15 @@ export function learnPrompt(
     ...(known.targets.length ? known.targets.map((t) => `- ${t.id}（${t.page}）: ${t.label}`) : ["（なし）"]),
     "",
     "## 各画面の場所の一覧（画面写真はこの順に添えてある）",
-    ...scans.map((s, i) => `### ${i + 1}. 画面 ${s.page}（${s.scan.title}）\n${JSON.stringify(s.scan.items.map(({ role, name, near, mark, count }) => ({ role, name, near, mark, count })))}`),
+    ...scans.map((s, i) => `### ${i + 1}. 画面 ${s.page}（${s.scan.title}）\n${JSON.stringify(s.scan.items.map((i) => listed(runs ? i : { ...i, long: undefined })))}`),
+    ...opened.lines,
   ];
-  return { system: SYSTEM, text: redact(lines.join("\n")), images: scans.map((s) => ({ mime: "image/jpeg", data: s.jpeg })) };
+  return {
+    system: runs ? SYSTEM + RUN_SYSTEM : SYSTEM,
+    text: redact(lines.join("\n")),
+    images: [...scans.map((s) => s.jpeg), ...opened.shots].map((data) => ({ mime: "image/jpeg", data })),
+    known: known.guides.map((g) => g.id),
+  };
 }
 
 /** Asks for the draft; a wrong one is sent back once with the reason. */
@@ -232,14 +258,14 @@ export async function draftWithAi(driver: Driver, model: string, p: LearnPrompt,
   for (let attempt = 0; attempt < 2; attempt++) {
     let step;
     try {
-      step = await driver.call(model, p.system, [SAVE_DRAFT_TOOL], history, () => {});
+      step = await driver.call(model, p.system, [saveDraftTool(m)], history, () => {});
     } catch (e) {
       throw withSpent(e, { usage, model: used });
     }
     usage.push(step.usage);
     used = step.model;
     const use = step.toolUses.find((u) => u.name === "save_draft");
-    const checked = use && !use.badInput ? validateDraft(use.input, m) : { error: "save_draft を1回呼んで、下書きを保存してください。" };
+    const checked = use && !use.badInput ? validateDraft(use.input, m, p.known) : { error: "save_draft を1回呼んで、下書きを保存してください。" };
     if (!("error" in checked)) return { draft: checked, usage, model: step.model };
     reason = checked.error;
     history.push(...step.assistant);
@@ -254,14 +280,14 @@ export async function draftWithAi(driver: Driver, model: string, p: LearnPrompt,
 }
 
 /** LEARN_FAKE_DRAFT: a fixed draft, checked like the AI's. */
-export function fakeDraft(json: string, m: Manifest): Drafted {
+export function fakeDraft(json: string, m: Manifest, known: string[] = []): Drafted {
   let raw: unknown;
   try {
     raw = JSON.parse(json);
   } catch {
     throw new LearnError("draft_invalid", "決まった下書きが JSON ではありません。");
   }
-  const checked = validateDraft(raw, m);
+  const checked = validateDraft(raw, m, known);
   if ("error" in checked) throw new LearnError("draft_invalid", checked.error);
   return { draft: checked, usage: [], model: "fake" };
 }

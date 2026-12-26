@@ -30,11 +30,14 @@ export interface Driver {
 
 // ---------- Anthropic (Messages API) ----------
 
-export function requestParams(model: string, system: string, tools: Tool[], messages: unknown[]): Record<string, unknown> {
+/** The longest reply (thinking included), unless a driver is made with another. */
+const MAX_TOKENS = 16_000;
+
+export function requestParams(model: string, system: string, tools: Tool[], messages: unknown[], maxTokens = MAX_TOKENS): Record<string, unknown> {
   const short = modelInfo(model)?.short ?? false;
   return {
     model,
-    max_tokens: 16000,
+    max_tokens: maxTokens,
     // Haiku 5.5 has no server-side fallback: a refusal there is shown to the user.
     ...(short ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
     output_config: { effort: "medium" },
@@ -45,7 +48,7 @@ export function requestParams(model: string, system: string, tools: Tool[], mess
   };
 }
 
-export function anthropicDriver(client: ModelClient): Driver {
+export function anthropicDriver(client: ModelClient, maxTokens?: number): Driver {
   return {
     provider: "anthropic",
     userItem: (text) => ({ role: "user", content: text }),
@@ -54,7 +57,7 @@ export function anthropicDriver(client: ModelClient): Driver {
       content: [...images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } })), { type: "text", text }],
     }),
     async call(model, system, tools, history, onText) {
-      const m = await client.create(requestParams(model, system, tools, history), onText);
+      const m = await client.create(requestParams(model, system, tools, history, maxTokens), onText);
       const toolUses = m.content.filter((b) => b.type === "tool_use").map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
       const stop: Step["stop"] =
         m.stop_reason === "refusal" ? "refusal" : m.stop_reason === "pause_turn" ? "pause" : !toolUses.length ? "end" : m.stop_reason === "max_tokens" ? "max_tokens" : "tool_use";
@@ -92,7 +95,7 @@ export class OpenAIApiError extends Error {
  * Stateless: nothing is stored at OpenAI (store: false), so the full history is sent each time,
  * with the reasoning items kept as encrypted content.
  */
-export function openaiParams(model: string, system: string, tools: Tool[], input: unknown[]): Record<string, unknown> {
+export function openaiParams(model: string, system: string, tools: Tool[], input: unknown[], maxTokens = MAX_TOKENS): Record<string, unknown> {
   return {
     model,
     instructions: system,
@@ -101,7 +104,7 @@ export function openaiParams(model: string, system: string, tools: Tool[], input
     reasoning: { effort: "low" },
     store: false,
     include: ["reasoning.encrypted_content"],
-    max_output_tokens: 16000,
+    max_output_tokens: maxTokens,
   };
 }
 
@@ -138,7 +141,7 @@ export function openaiClient(apiKey: string, fetcher: typeof fetch = (...a) => f
   };
 }
 
-export function openaiDriver(client: OpenAIClient): Driver {
+export function openaiDriver(client: OpenAIClient, maxTokens?: number): Driver {
   return {
     provider: "openai",
     userItem: (text) => ({ role: "user", content: text }),
@@ -147,7 +150,7 @@ export function openaiDriver(client: OpenAIClient): Driver {
       content: [...images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.data}` })), { type: "input_text", text }],
     }),
     async call(model, system, tools, history, onText) {
-      const r = await client.create(openaiParams(model, system, tools, history), onText);
+      const r = await client.create(openaiParams(model, system, tools, history, maxTokens), onText);
       const toolUses: ToolUse[] = r.output
         .filter((o) => o.type === "function_call")
         .map((o) => {

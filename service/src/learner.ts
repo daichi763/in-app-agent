@@ -26,9 +26,10 @@ export function learnDeps(env: Env): LearnDeps {
     app: (app, passport) => new AppClient(app, passport),
     now: () => Date.now(),
     async draft(prompt, m, model) {
-      if (env.LEARN_FAKE_DRAFT) return fakeDraft(env.LEARN_FAKE_DRAFT, m);
+      if (env.LEARN_FAKE_DRAFT) return fakeDraft(env.LEARN_FAKE_DRAFT, m, prompt.known);
       const provider = modelInfo(model)?.provider ?? (await loadAiSettings(env)).provider;
-      const driver = provider === "openai" ? openaiDriver(openaiClient(env.OPENAI_API_KEY ?? "")) : anthropicDriver(anthropicModelClient(env.ANTHROPIC_API_KEY ?? ""));
+      const room = m.allow_run === true ? 32_000 : undefined; // runs make the draft about twice as long
+      const driver = provider === "openai" ? openaiDriver(openaiClient(env.OPENAI_API_KEY ?? ""), room) : anthropicDriver(anthropicModelClient(env.ANTHROPIC_API_KEY ?? ""), room);
       return draftWithAi(driver, model, prompt, m);
     },
   };

@@ -35,6 +35,7 @@ const PAGE = `
 <h2>従業員</h2>
 <label>名前<input value="山田"></label>
 <label>期間のはじめ<input type="date" value="2026-12-03"></label>
+<label>連絡の本文<textarea>ひみつの下書き</textarea></label>
 <button data-mimo-target="x">書き出す</button>
 <button style="display:none">隠れたボタン</button>
 <div class="agent-layer"><button>ミモのボタン</button></div>
@@ -57,13 +58,17 @@ async function main() {
     });
     await check("入力欄はラベルが名前で、値は出ない", async () => {
       const t = find((i) => i.role === "textbox");
-      expect(t.length === 1 && t[0].name === "名前" && t[0].near === "従業員", `got ${JSON.stringify(t)}`);
+      expect(t.length === 2 && t[0].name === "名前" && t[0].near === "従業員", `got ${JSON.stringify(t)}`);
       expect(!text.includes("山田"), "入力欄の値か、行のリンクの文字が出ている");
     });
     await check("日付の欄は役割 date で出て、値は出ない", async () => {
       const d = find((i) => i.role === "date");
       expect(d.length === 1 && d[0].name === "期間のはじめ" && d[0].count === 1, `got ${JSON.stringify(d)}`);
       expect(!text.includes("2026-12-03"), "日付の値が出ている");
+    });
+    await check("複数行の欄にだけ long が付き、中身は出ない", async () => {
+      expect(JSON.stringify(scan.items.filter((i) => "long" in i).map((i) => [i.role, i.name, i.long])) === '[["textbox","連絡の本文",true]]', text);
+      expect(!text.includes("ひみつ"), "欄の中身が出ている");
     });
     await check("表のセルの文字と行のリンクは出ない", async () => {
       for (const s of ["山田 太郎", "佐藤 花子", "鈴木 一郎", "12/16"]) expect(!text.includes(s), `「${s}」が出ている`);

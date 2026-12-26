@@ -4,7 +4,7 @@
 // 読まないもの: 入力欄の値、表のセルの文字、表のセルの中のリンク（行のデータ）、ミモ自身の部品。
 
 /**
- * @returns {{ title: string, items: { role: "button"|"link"|"textbox"|"checkbox"|"combobox"|"date", name: string, near: string, mark: string|null, count: number, box: { x: number, y: number, w: number, h: number } }[] }}
+ * @returns {{ title: string, items: { role: "button"|"link"|"textbox"|"checkbox"|"combobox"|"date", name: string, near: string, mark: string|null, count: number, long?: true, box: { x: number, y: number, w: number, h: number } }[] }}
  */
 export function scanPage() {
   const doc = document;
@@ -95,7 +95,7 @@ export function scanPage() {
     if (items.length >= MAX_ITEMS) continue;
     const r = el.getBoundingClientRect();
     const box = { x: Math.round(r.left + view.scrollX), y: Math.round(r.top + view.scrollY), w: Math.round(r.width), h: Math.round(r.height) };
-    const item = { role, name, near, mark: el.getAttribute("data-mimo-target"), count: 1, box };
+    const item = { role, name, near, mark: el.getAttribute("data-mimo-target"), count: 1, ...(el.tagName === "TEXTAREA" ? { long: true } : {}), box };
     byKey.set(key, item);
     items.push(item);
   }

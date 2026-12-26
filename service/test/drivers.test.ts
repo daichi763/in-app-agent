@@ -123,3 +123,15 @@ it("puts screenshots before the text, in each provider's shape", () => {
     content: [{ type: "input_image", image_url: "data:image/jpeg;base64,QUJD" }, { type: "input_text", text: "見て" }],
   });
 });
+
+it("a longer answer can be asked for, for the draft of an app whose screens Mimo operates", async () => {
+  const f = fake(response([]));
+  await openaiDriver(f.client, 32000).call("m", "S", [], [], () => {});
+  await openaiDriver(f.client).call("m", "S", [], [], () => {});
+  expect(f.bodies.map((b) => b.max_output_tokens)).toEqual([32000, 16000]);
+  const sent: any[] = [];
+  const client = { create: async (p: any) => (sent.push(p), { model: "m", content: [], usage: {}, stop_reason: "end_turn" }) } as any;
+  await anthropicDriver(client, 32000).call("m", "S", [], [], () => {});
+  await anthropicDriver(client).call("m", "S", [], [], () => {});
+  expect(sent.map((p) => p.max_tokens)).toEqual([32000, 16000]);
+});
