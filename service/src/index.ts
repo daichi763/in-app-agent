@@ -4,6 +4,8 @@ import { AuthError, appSecret, verifyPassport } from "./auth";
 import { AppClient, AppError, cachedManifest, getApp, isRegisteredOrigin, verifyAppRequest } from "./apps";
 import { purgeMisses, recordMiss } from "./guides";
 import { redact } from "./redact";
+import { purgeRequests } from "./requests";
+import { purgeRuns, RUN_OUTCOMES } from "./run-log";
 import type { Env, Passport, Trigger, View } from "./contract";
 import { CALLER_HEADER, RETENTION_MS, hubName, roomName, type Caller } from "./session";
 import { ADMIN_HEADER } from "./hub";
@@ -134,6 +136,19 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (!str(body?.proposalId, 20) || (body?.how !== "later" && body?.how !== "decline")) return json({ error: "bad_request" }, 400);
     return toRoom(req, env, "/v1/defer", JSON.stringify({ proposalId: body.proposalId, how: body.how }));
   }
+  if (req.method === "POST" && url.pathname === "/v1/run/commit") {
+    // The last press of a run: the room allows it once.
+    const body = await readJson(req);
+    if (!str(body?.run_id, 40) || !body.run_id) return json({ error: "bad_request" }, 400);
+    return toRoom(req, env, "/v1/run/commit", JSON.stringify({ run_id: body.run_id }));
+  }
+  if (req.method === "POST" && url.pathname === "/v1/run/end") {
+    // Only how it ended and at which step: nothing from the screen.
+    const body = await readJson(req);
+    const step = body?.step;
+    if (!str(body?.run_id, 40) || !body.run_id || !RUN_OUTCOMES.has(body.outcome) || !Number.isInteger(step) || step < 0 || step > 49) return json({ error: "bad_request" }, 400);
+    return toRoom(req, env, "/v1/run/end", JSON.stringify({ run_id: body.run_id, outcome: body.outcome, step }));
+  }
   if (req.method === "GET" && url.pathname === "/v1/state") return toRoom(req, env, "/v1/state");
   if (req.method === "GET" && url.pathname === "/v1/stream") return toHub(req, env);
   if (req.method === "POST" && url.pathname === "/v1/guide-miss") {
@@ -195,9 +210,11 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     return withCors(req, env, () => route(req, env));
   },
-  /** Daily: proposal logs and guide misses older than 30 days go. (Rooms clear themselves by alarm.) */
+  /** Daily: proposal logs, guide misses and run logs older than 30 days go, wishes after 180. (Rooms clear themselves by alarm.) */
   async scheduled(_c: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     await env.DB.prepare("DELETE FROM proposal_log WHERE at < ?").bind(Date.now() - RETENTION_MS).run();
     await purgeMisses(env, Date.now());
+    await purgeRuns(env, Date.now());
+    await purgeRequests(env, Date.now());
   },
 } satisfies ExportedHandler<Env>;

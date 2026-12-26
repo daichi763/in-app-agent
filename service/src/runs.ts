@@ -36,7 +36,10 @@ export type RunPlan = {
   user_fills: string[];
   createdAt: number;
   startedAt?: number;
+  /** committed: the last press was allowed once and is not again. */
   status: "open" | "running" | "committed";
+  /** What the user agreed to, kept as it was shown. */
+  card?: ClientPlan;
 };
 export type ClientPlan = { id: string; title: string; lines: string[]; notes: string[]; effect: string };
 export type ClientRunStep = ClientGuide["steps"][number] & {
@@ -52,6 +55,8 @@ export type ClientRun = { run_id: string; id: string; title: string; download: b
 /** How long a card may be answered, and how long a started run may ask for its last press. */
 export const RUN_TTL = { card: 600_000, running: 1_800_000 } as const;
 export const TEXT_MAX = { line: 200, long: 2000 } as const;
+/** From then on the plan is worth nothing, and its values go. */
+export const planEnds = (p: RunPlan): number => (p.status === "open" ? p.createdAt + RUN_TTL.card : (p.startedAt ?? p.createdAt) + RUN_TTL.running);
 
 // ---------- reading ----------
 
@@ -181,8 +186,14 @@ export function makePlan(store: ProposalStore, set: GuideSet, m: Manifest, input
     createdAt: now,
     status: "open",
   };
-  store.plan = plan;
-  return { ok: true, plan, card: toClientPlan(plan, run, m) };
+  const card = toClientPlan(plan, run, m);
+  store.plan = { ...plan, card };
+  return { ok: true, plan: store.plan, card };
+}
+
+/** True while the run would still do exactly what the card said, with values its conditions still accept. */
+export function stillAsShown(plan: RunPlan, run: RunDef, m: Manifest): boolean {
+  return checkValues(run, plan.values, plan.user_fills).ok && JSON.stringify(toClientPlan(plan, run, m)) === JSON.stringify(plan.card);
 }
 
 // ---------- what the user reads and the widget does ----------

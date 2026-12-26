@@ -2,6 +2,8 @@
 // Cards come straight from the app's attention list, so the panel keeps working.
 import type { AttentionItem, AttentionList, Emit, Manifest, Trigger } from "./contract";
 import { EMPTY_GUIDES, guideForAction, matchGuide, toClientGuide, type GuideSet } from "./guides";
+import { makeWish, toClientWish } from "./requests";
+import { makePlan } from "./runs";
 import { jobKey, LIMITS, openProposals, registerProposals, visibleProposals, withoutSetAside, type ProposalInput, type ProposalStore } from "./proposals";
 
 export type RulesReason = "no_ai" | "no_credits" | "cap" | "error";
@@ -55,6 +57,8 @@ export async function runRulesTurn(ctx: {
   typingMs?: number;
   /** Guides this user may be offered, with the manifest they were checked against. */
   guides?: () => Promise<{ set: GuideSet; manifest: Manifest }>;
+  /** RUN_FAKE (tests and e2e only). */
+  fake?: string;
   now?: () => number;
 }): Promise<void> {
   const { trigger, emit, store } = ctx;
@@ -117,6 +121,20 @@ export async function runRulesTurn(ctx: {
     }
     case "user_message": {
       const { set, manifest } = await guides();
+      const asked = ctx.fake ? (JSON.parse(ctx.fake) as Record<string, Record<string, unknown>>)[trigger.text] : undefined;
+      if (asked && manifest) {
+        // Checked and written like the AI's request: the service makes the card.
+        if ("wish" in asked) {
+          const w = makeWish(store, asked, now());
+          await say(emit, w.ok ? "いまの画面ではできません。ご要望として運営に伝えますか？" : w.error, typing);
+          if (w.ok) emit({ type: "wish", wish: toClientWish(w.wish) });
+          return;
+        }
+        const p = makePlan(store, set, manifest, asked, now());
+        await say(emit, p.ok ? "次のとおりに操作します。よろしければボタンを押してください。" : p.error, typing);
+        if (p.ok) emit({ type: "plan", plan: p.card });
+        return;
+      }
       const g = manifest ? matchGuide(trigger.text, set) : undefined;
       if (g && manifest) {
         await say(emit, `一緒にやりましょう。「${g.title}」をご案内します。`, typing);

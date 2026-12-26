@@ -65,3 +65,21 @@ it("the daily clean-up drops misses older than 30 days", async () => {
   expect(left.results).toHaveLength(1);
   expect(left.results[0].at).toBeGreaterThan(Date.now() - 30 * day);
 });
+
+it("run/commit and run/end need a passport and a well-formed body", async () => {
+  const run = async (path: string, body: unknown, token?: string) =>
+    (await SELF.fetch(`https://mimo.test/v1/run/${path}`, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) } })).status;
+  const tok = await missToken();
+  const ok = { run_id: "x", outcome: "finished", step: 0 };
+  expect(await run("commit", { run_id: "x" })).toBe(401);
+  expect(await run("end", ok)).toBe(401);
+  for (const run_id of [undefined, "", 3, "x".repeat(41)]) {
+    expect(await run("commit", { run_id }, tok)).toBe(400);
+    expect(await run("end", { ...ok, run_id }, tok)).toBe(400);
+  }
+  for (const bad of [{ outcome: "done" }, { outcome: undefined }, { step: -1 }, { step: 50 }, { step: 1.5 }, { step: "1" }, { step: undefined }]) {
+    expect(await run("end", { ...ok, ...bad }, tok), JSON.stringify(bad)).toBe(400);
+  }
+  expect(await run("commit", { run_id: "x" }, tok)).toBe(409); // well-formed, but nobody's run
+  for (const outcome of ["finished", "stopped_by_user", "mismatch", "handed_over"]) expect(await run("end", { ...ok, outcome }, tok)).toBe(202);
+});

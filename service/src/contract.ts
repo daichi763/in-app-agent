@@ -122,6 +122,8 @@ export interface Env {
   BROWSER?: Fetcher;
   /** Tests and e2e: the draft the AI would return, as JSON. Set: no AI is called. */
   LEARN_FAKE_DRAFT?: string;
+  /** Tests and e2e, without the AI: JSON of the user's exact words -> the input of propose_run or propose_request. */
+  RUN_FAKE?: string;
   [secret: `APP_SECRET_${string}`]: string | undefined;
   /** Learning account login, JSON {"id","password"}, per app. */
   [secret: `LEARN_LOGIN_${string}`]: string | undefined;

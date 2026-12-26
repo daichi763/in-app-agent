@@ -135,3 +135,24 @@ export const GUIDES_WITH_RUNS: GuideSet = (() => {
     runs: new Map([[NOTICE.guide_id, NOTICE], [EXPORT.guide_id, EXPORT]]),
   };
 })();
+
+/** Puts the guides and runs of GUIDES_WITH_RUNS into D1: approved, allowed and checked on this version. */
+export async function seedRuns(db: D1Database, version: string): Promise<void> {
+  const guides = GUIDES_WITH_RUNS.guides.filter((g) => ["create_notice", "delete_notice", "export_reports"].includes(g.id));
+  const used = new Set(guides.flatMap((g) => g.steps.map((s) => s.target)));
+  await db.batch([
+    ...[...GUIDES_WITH_RUNS.targets.values()].filter((t) => used.has(t.id)).map((t) =>
+      db.prepare("INSERT OR REPLACE INTO guide_targets (app_id, id, page, label, description, kind, locator) VALUES ('shiftnote', ?, ?, ?, '', ?, ?)")
+        .bind(t.id, t.page, t.label, t.kind, JSON.stringify(t.locator))),
+    ...guides.map((g) =>
+      db.prepare(
+        `INSERT OR REPLACE INTO guides (app_id, id, title, phrases, steps, pages, status, verified_version, status_at, updated_at)
+         VALUES ('shiftnote', ?, ?, ?, ?, ?, 'approved', ?, 1, 1)`,
+      ).bind(g.id, g.title, JSON.stringify(g.phrases), JSON.stringify(g.steps), JSON.stringify(g.pages), version)),
+    ...[NOTICE, EXPORT].map((r) =>
+      db.prepare(
+        `INSERT OR REPLACE INTO guide_runs (app_id, guide_id, steps, params, targets, effect, download, verified_version, allowed, updated_at)
+         VALUES ('shiftnote', ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
+      ).bind(r.guide_id, JSON.stringify(r.steps), JSON.stringify(r.params), JSON.stringify(r.targets), r.effect, r.download ? 1 : 0, version)),
+  ]);
+}
