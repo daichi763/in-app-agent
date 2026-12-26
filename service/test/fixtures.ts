@@ -1,5 +1,6 @@
 import type { Guide, GuideSet, Target } from "../src/guides";
 import type { Manifest } from "../src/contract";
+import type { RunDef } from "../src/runs";
 
 const ids = { type: "array", items: { type: "string" }, minItems: 1 };
 
@@ -52,5 +53,85 @@ export const GUIDES: GuideSet = (() => {
       ]),
     ],
     targets: new Map(targets.map((x) => [x.id, x])),
+  };
+})();
+
+// ---------- 代わりに操作 ----------
+
+/** The same app, once it lets Mimo operate its screens, with a page for notices. */
+export const M_RUN: Manifest = {
+  ...M,
+  allow_run: true,
+  pages: [...M.pages, { id: "notices", name: "お知らせ", description: "お知らせの一覧" }],
+};
+
+const runTarget = (id: string, page: string, label: string, locator: Target["locator"], kind: Target["kind"] = "one"): Target => ({ id, page, label, description: "", kind, locator });
+
+/** Changes nothing: three fields and a download. */
+export const EXPORT: RunDef = {
+  guide_id: "export_reports",
+  steps: [
+    { page: "reports", target: "reports.from", say: "期間のはじめを入れます", do: "fill", param: "from" },
+    { page: "reports", target: "reports.to", say: "期間のおわりを入れます", do: "fill", param: "to" },
+    { page: "reports", target: "reports.dept", say: "部署を選びます", do: "select", param: "dept" },
+    { page: "reports", target: "reports.csv", say: "［CSV を書き出す］を押します", do: "click" },
+  ],
+  params: [
+    { name: "from", label: "期間のはじめ", kind: "date", required: true, ask: "いつからの日報にしますか？" },
+    { name: "to", label: "期間のおわり", kind: "date", required: true, ask: "いつまでの日報にしますか？" },
+    { name: "dept", label: "部署", kind: "choice", required: false, ask: "どの部署にしますか？" },
+  ],
+  targets: [
+    runTarget("reports.from", "reports", "期間のはじめの欄", { role: "date", name: "期間のはじめ" }),
+    runTarget("reports.to", "reports", "期間のおわりの欄", { role: "date", name: "期間のおわり" }),
+    runTarget("reports.dept", "reports", "部署の欄", { role: "combobox", name: "部署" }),
+    runTarget("reports.csv", "reports", "CSV を書き出すボタン", { role: "button", name: "CSV を書き出す" }),
+  ],
+  effect: "view",
+  download: true,
+  verified_version: M.version,
+};
+
+/** The last press saves: a dialog, a line and a long text. */
+export const NOTICE: RunDef = {
+  guide_id: "create_notice",
+  steps: [
+    { page: "notices", target: "notices.create", say: "［お知らせを作る］を押します", do: "click" },
+    { page: "notices", target: "notices.title", say: "題名を入れます", do: "fill", param: "title" },
+    { page: "notices", target: "notices.body", say: "本文を入れます", do: "fill", param: "body" },
+    { page: "notices", target: "notices.save", say: "［保存する］を押します", do: "click" },
+  ],
+  params: [
+    { name: "title", label: "題名", kind: "text", required: true, ask: "お知らせの題名は何にしますか？" },
+    { name: "body", label: "本文", kind: "text", required: true, ask: "本文に何を書きますか？", long: true },
+  ],
+  targets: [
+    runTarget("notices.create", "notices", "お知らせを作るボタン", { role: "button", name: "お知らせを作る" }),
+    runTarget("notices.title", "notices", "題名の欄", { role: "textbox", name: "題名" }),
+    runTarget("notices.body", "notices", "本文の欄", { role: "textbox", name: "本文" }),
+    runTarget("notices.save", "notices", "保存するボタン", { role: "button", name: "保存する" }),
+  ],
+  effect: "change",
+  download: false,
+  verified_version: M.version,
+};
+
+/** GUIDES plus three guides, two of which Mimo may do for the user. Deleting stays guidance only. */
+export const GUIDES_WITH_RUNS: GuideSet = (() => {
+  const g = (id: string, title: string, phrases: string[], page: string, target: string, say: string): Guide => ({
+    id, title, phrases, pages: [page], steps: [{ page, target, say, advance: "click" }], status: "approved", verified_version: M.version, status_at: 0, updated_at: 0,
+  });
+  const remove = runTarget("notices.delete", "notices", "削除ボタン", { role: "button", name: "削除" }, "scope");
+  const targets = new Map(GUIDES.targets);
+  for (const t of [EXPORT.targets[3], NOTICE.targets[0], remove]) targets.set(t.id, t);
+  return {
+    guides: [
+      ...GUIDES.guides,
+      g("create_notice", "お知らせを作る", ["お知らせを出したい"], "notices", "notices.create", "［お知らせを作る］を押します"),
+      g("delete_notice", "お知らせを削除する", ["お知らせを消したい"], "notices", "notices.delete", "消したい行の［削除］を押します"),
+      g("export_reports", "日報を CSV で書き出す", ["日報を CSV で出したい"], "reports", "reports.csv", "［CSV を書き出す］を押します"),
+    ].sort((a, b) => (a.id < b.id ? -1 : 1)),
+    targets,
+    runs: new Map([[NOTICE.guide_id, NOTICE], [EXPORT.guide_id, EXPORT]]),
   };
 })();

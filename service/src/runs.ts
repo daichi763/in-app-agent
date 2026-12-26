@@ -1,0 +1,247 @@
+// Doing it for the user: a guide that Mimo may operate itself ("run"), once the app and an operator agreed.
+// The AI only names the guide and the values. What the card says and what the widget does come from the learned steps.
+import type { Env, Manifest } from "./contract";
+import type { ClientGuide, Target } from "./guides";
+import { redact } from "./redact";
+
+/** What learning saw happen. "unknown" is treated as "change"; "none" is never operated. */
+export type RunEffect = "none" | "view" | "change" | "unknown";
+/** do "open" only goes to the page (target ""); "user" waits for the user. */
+export type RunStep = { page: string; target: string; say: string; do: "open" | "click" | "fill" | "select" | "check" | "user"; param?: string };
+export type GuideParam = {
+  name: string;
+  label: string;
+  kind: "text" | "date" | "month" | "choice" | "bool";
+  required: boolean;
+  ask: string;
+  /** Only when every company has the same choices. */
+  choices?: string[];
+  /** A field of several lines. */
+  long?: true;
+};
+export type RunDef = { guide_id: string; steps: RunStep[]; params: GuideParam[]; targets: Target[]; effect: RunEffect; download: boolean; verified_version: string };
+export type RunValues = Record<string, string | boolean>;
+export type RunPlan = {
+  /** The card's id (/v1/choose). */
+  id: string;
+  /** The run's id once started (/v1/run/*). */
+  run_id: string;
+  guide_id: string;
+  title: string;
+  version: string;
+  effect: RunEffect;
+  values: RunValues;
+  /** Conditions the user fills in on the screen. */
+  user_fills: string[];
+  createdAt: number;
+  startedAt?: number;
+  status: "open" | "running" | "committed";
+};
+export type ClientPlan = { id: string; title: string; lines: string[]; notes: string[]; effect: string };
+export type ClientRunStep = ClientGuide["steps"][number] & {
+  do: RunStep["do"];
+  value?: string | boolean;
+  /** The condition and its value in words, for the last look before the press. */
+  shown?: { label: string; value: string };
+  /** The last press: the widget asks the user and the service first. */
+  commit?: true;
+};
+export type ClientRun = { run_id: string; id: string; title: string; download: boolean; steps: ClientRunStep[] };
+
+/** How long a card may be answered, and how long a started run may ask for its last press. */
+export const RUN_TTL = { card: 600_000, running: 1_800_000 } as const;
+export const TEXT_MAX = { line: 200, long: 2000 } as const;
+
+// ---------- reading ----------
+
+type RunRow = { guide_id: string; steps: string; params: string; targets: string; effect: RunEffect; download: number; verified_version: string };
+
+function rowToRun(r: RunRow): RunDef {
+  const run: RunDef = {
+    guide_id: r.guide_id,
+    steps: JSON.parse(r.steps),
+    params: JSON.parse(r.params),
+    targets: JSON.parse(r.targets),
+    effect: r.effect,
+    download: r.download === 1,
+    verified_version: r.verified_version,
+  };
+  if (!Array.isArray(run.steps) || !run.steps.length || !Array.isArray(run.params) || !Array.isArray(run.targets)) throw new Error("not a list");
+  for (const s of run.steps) {
+    if (s.do !== "open" && run.targets.find((t) => t.id === s.target)?.page !== s.page) throw new Error(`no place for ${s.target}`);
+    if (s.param !== undefined && !run.params.some((p) => p.name === s.param)) throw new Error(`no condition ${s.param}`);
+  }
+  return run;
+}
+
+/** The runs an operator allowed, checked on the manifest's version, on pages this user sees. None when the app did not agree. */
+export async function loadRuns(env: Env, appId: string, m: Manifest): Promise<Map<string, RunDef>> {
+  const out = new Map<string, RunDef>();
+  if (m.allow_run !== true) return out;
+  const rows = await env.DB.prepare(
+    `SELECT guide_id, steps, params, targets, effect, download, verified_version FROM guide_runs
+     WHERE app_id = ? AND allowed = 1 AND effect <> 'none' AND verified_version = ? ORDER BY guide_id`,
+  )
+    .bind(appId, m.version)
+    .all<RunRow>();
+  const pages = new Set(m.pages.map((p) => p.id));
+  for (const r of rows.results) {
+    try {
+      const run = rowToRun(r);
+      if (run.steps.every((s) => pages.has(s.page))) out.set(run.guide_id, run);
+    } catch (e) {
+      console.error(`[mimo] run ${r.guide_id}: unreadable row (${(e as Error).message})`);
+    }
+  }
+  return out;
+}
+
+// ---------- values ----------
+
+const flat = (s: string) => s.normalize("NFKC").replace(/\s+/g, "");
+
+function realDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * The values as they will be typed, or the reason for the AI. Contact details (and what is left of them after masking)
+ * are never typed: those fields become the user's.
+ */
+export function checkValues(run: RunDef, values: unknown, userFills: unknown): { ok: true; values: RunValues; user_fills: string[] } | { ok: false; error: string } {
+  const no = (error: string) => ({ ok: false as const, error });
+  const given = values ?? {};
+  const fills = userFills ?? [];
+  if (typeof given !== "object" || Array.isArray(given)) return no("values は、条件の名前と値の組（オブジェクト）で入れてください。");
+  if (!Array.isArray(fills) || !fills.every((x) => typeof x === "string")) return no("user_fills は、条件の名前の配列で入れてください。");
+  const names = run.params.map((p) => p.name);
+  const unknown = [...Object.keys(given), ...fills].find((n) => !names.includes(n));
+  if (unknown !== undefined) return no(names.length ? `条件「${unknown}」はありません。使えるのは ${names.join("、")} です。` : `条件「${unknown}」はありません。この手順に条件はありません。`);
+
+  const out: RunValues = {};
+  const user_fills: string[] = [];
+  for (const p of run.params) {
+    const v = (given as Record<string, unknown>)[p.name];
+    if (v === undefined || v === null || (typeof v === "string" && !v.trim())) {
+      if (fills.includes(p.name)) user_fills.push(p.name);
+      else if (p.required) return no(`必須の条件「${p.label}」がありません。利用者に聞くか、user_fills に入れてください。`);
+      continue;
+    }
+    if (p.kind === "bool") {
+      if (typeof v !== "boolean") return no(`「${p.label}」は true か false にしてください。`);
+      out[p.name] = v;
+      continue;
+    }
+    if (p.kind === "date") {
+      if (typeof v !== "string" || !realDate(v)) return no(`「${p.label}」は、実在する日付を YYYY-MM-DD の形で入れてください。`);
+      out[p.name] = v;
+      continue;
+    }
+    if (p.kind === "month") {
+      if (typeof v !== "string" || !/^\d{4}-\d{2}$/.test(v) || !realDate(`${v}-01`)) return no(`「${p.label}」は、実在する月を YYYY-MM の形で入れてください。`);
+      out[p.name] = v;
+      continue;
+    }
+    if (typeof v !== "string") return no(`「${p.label}」は文字で入れてください。`);
+    if (p.kind === "choice" && p.choices?.length) {
+      const hit = p.choices.find((c) => flat(c) === flat(v));
+      if (hit === undefined) return no(`「${p.label}」は、${p.choices.join("／")} のどれかにしてください。`);
+      out[p.name] = hit;
+      continue;
+    }
+    const text = p.long ? v.replace(/\r\n?/g, "\n") : v.replace(/\s*[\r\n]+\s*/g, " ").trim();
+    const max = p.long ? TEXT_MAX.long : TEXT_MAX.line;
+    if ([...text].length > max) return no(`「${p.label}」は${max}文字までにしてください。`);
+    if (text.includes("***") || redact(text) !== text) user_fills.push(p.name);
+    else out[p.name] = text;
+  }
+  return { ok: true, values: out, user_fills };
+}
+
+// ---------- what the user reads and the widget does ----------
+
+const EFFECT_TEXT: Record<RunEffect, string> = {
+  view: "データは変わりません。",
+  change: "最後にデータが変わります。押す前にもう一度確認します。",
+  unknown: "データが変わることがあります。押す前にもう一度確認します。",
+  none: "",
+};
+
+function inWords(p: GuideParam, v: string | boolean): string {
+  if (typeof v === "boolean") return v ? "印を付ける" : "印を外す";
+  if (p.kind === "date") return v.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, "$1年$2月$3日");
+  if (p.kind === "month") return v.replace(/^(\d+)-0?(\d+)$/, "$1年$2月");
+  return v;
+}
+
+type Doing = { step: RunStep; target: Target | null; param?: GuideParam; value?: string | boolean };
+
+/** The steps this plan really does: conditions left as the screen has them are dropped, the user's own become "user". */
+function doings(plan: RunPlan, run: RunDef): Doing[] {
+  const out: Doing[] = [];
+  for (const step of run.steps) {
+    const target = run.targets.find((t) => t.id === step.target) ?? null;
+    const param = step.param === undefined ? undefined : run.params.find((p) => p.name === step.param);
+    if (!param) out.push({ step, target });
+    else if (plan.values[param.name] !== undefined) out.push({ step, target, param, value: plan.values[param.name] });
+    else if (plan.user_fills.includes(param.name)) out.push({ step: { ...step, do: "user", say: "この欄だけお願いします。" }, target, param });
+  }
+  return out;
+}
+
+/** The card, written from the steps and the values. */
+export function toClientPlan(plan: RunPlan, run: RunDef, m: Manifest): ClientPlan {
+  const lines: string[] = [];
+  let page = "";
+  for (const { step, target, param, value } of doings(plan, run)) {
+    if (step.page !== page) lines.push(`${m.pages.find((p) => p.id === step.page)?.name ?? step.page}の画面を開く`);
+    page = step.page;
+    if (step.do === "open") continue;
+    if (step.do === "user") lines.push(param ? `${param.label}を、ご自分で入れる` : `${target!.label}を、ご自分で操作する`);
+    else if (step.do === "click") lines.push(`［${target!.locator.name ?? target!.label}］を押す`);
+    else if (typeof value === "boolean") lines.push(value ? `「${param!.label}」に印を付ける` : `「${param!.label}」の印を外す`);
+    else lines.push(`${param!.label}を「${inWords(param!, value!)}」にする`);
+  }
+  const left = run.params.filter((p) => plan.values[p.name] === undefined && !plan.user_fills.includes(p.name));
+  return { id: plan.id, title: plan.title, lines, notes: left.map((p) => `${p.label}: 画面の初めの値のまま`), effect: EFFECT_TEXT[plan.effect] };
+}
+
+function clientStep({ step, target }: Doing, m: Manifest): ClientGuide["steps"][number] {
+  const p = m.pages.find((x) => x.id === step.page)!;
+  const page = p.path === undefined ? { id: p.id, name: p.name } : { id: p.id, name: p.name, path: p.path };
+  // A place to press moves on when it is pressed, a field with 「次へ」.
+  const press = step.do === "click" || (step.do === "user" && !!target && !/^(textbox|date|combobox|checkbox)$/.test(target.locator.role ?? ""));
+  return {
+    page,
+    target: target ? { id: target.id, label: target.label, kind: target.kind, locator: target.locator } : { id: "", label: p.name, kind: "one", locator: {} },
+    say: step.say,
+    advance: press ? "click" : "next",
+  };
+}
+
+export function toClientRun(plan: RunPlan, run: RunDef, m: Manifest): ClientRun {
+  const list = doings(plan, run);
+  const steps = list.map((d, i): ClientRunStep => {
+    const s: ClientRunStep = { ...clientStep(d, m), do: d.step.do };
+    if (d.param && d.value !== undefined) {
+      s.value = d.value;
+      s.shown = { label: d.param.label, value: inWords(d.param, d.value) };
+    }
+    if (i === list.length - 1 && d.step.do === "click" && plan.effect !== "view") s.commit = true;
+    return s;
+  });
+  return { run_id: plan.run_id, id: plan.guide_id, title: plan.title, download: run.download, steps };
+}
+
+/** 「自分で操作する」: the same steps as an ordinary guide, with the values in words. Its places are not the guide's, so it reports no misses. */
+export function toSelfGuide(plan: RunPlan, run: RunDef, m: Manifest): ClientGuide {
+  const steps = doings(plan, run)
+    .filter((d) => d.step.do !== "open")
+    .map((d) => {
+      const s = clientStep(d, m);
+      return d.param && d.value !== undefined ? { ...s, say: `${s.say}（${inWords(d.param, d.value)}）` } : s;
+    });
+  return { id: plan.guide_id, title: plan.title, quiet: true, steps };
+}

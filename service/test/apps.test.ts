@@ -66,6 +66,8 @@ it("rejects a manifest with a bad action name or missing fields", () => {
   expect(() => validateManifest({ ...M, actions: [{ ...M.actions[0], name: "open_page" }] })).toThrow(AppError);
   expect(() => validateManifest({ ...M, restricted_topics: ["契約終了日", 3] })).toThrow(AppError);
   expect(validateManifest({ ...M, restricted_topics: ["契約終了日"] }).restricted_topics).toEqual(["契約終了日"]);
+  expect(() => validateManifest({ ...M, allow_run: "yes" })).toThrow(AppError);
+  expect(validateManifest({ ...M, allow_run: true }).allow_run).toBe(true);
 });
 
 it("caches the manifest for five minutes per app, tenant and role", async () => {

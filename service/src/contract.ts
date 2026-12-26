@@ -28,6 +28,8 @@ export type Manifest = {
   help_url?: string;
   /** App data the app never sends to Mimo (e.g. contract end dates). Mimo declines questions about them. */
   restricted_topics?: string[];
+  /** The app lets Mimo operate its screens for a user who agreed, and press its buttons while learning (writes are stopped). */
+  allow_run?: boolean;
 };
 
 export type SuggestedAction = { action: string; label: string; params?: Record<string, unknown> };

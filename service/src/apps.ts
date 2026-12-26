@@ -102,6 +102,7 @@ export function validateManifest(m: unknown): Manifest {
   if (m.budget_upgrade_url !== undefined && !isStr(m.budget_upgrade_url)) bad("budget_upgrade_url");
   if (m.help_url !== undefined && !isStr(m.help_url)) bad("help_url");
   if (m.restricted_topics !== undefined && !(Array.isArray(m.restricted_topics) && m.restricted_topics.every(isStr))) bad("restricted_topics");
+  if (m.allow_run !== undefined && typeof m.allow_run !== "boolean") bad("allow_run");
   return m as unknown as Manifest;
 }
 

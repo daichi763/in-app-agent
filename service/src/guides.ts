@@ -2,6 +2,7 @@
 // Only guides that fit the user's own manifest are offered (GuideSet): approved, verified on the
 // manifest's current version, on pages the user can see, with every target present on its page.
 import type { Env, Manifest, Passport } from "./contract";
+import { loadRuns, type RunDef } from "./runs";
 
 export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
 export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox" | "date";
@@ -22,11 +23,14 @@ export type Guide = {
   status_at: number;
   updated_at: number;
 };
-export type GuideSet = { guides: Guide[]; targets: Map<string, Target> };
+/** runs: the guides Mimo may operate itself, by guide id (runs.ts). */
+export type GuideSet = { guides: Guide[]; targets: Map<string, Target>; runs?: Map<string, RunDef> };
 export type ClientGuide = {
   id: string;
   title: string;
   point?: true;
+  /** Its steps are not the stored guide's: a place not found is not reported. */
+  quiet?: true;
   steps: {
     page: { id: string; name: string; path?: string };
     target: { id: string; label: string; kind: "one" | "scope"; locator: Locator };
@@ -100,7 +104,9 @@ export async function loadGuideSet(env: Env, appId: string, m: Manifest): Promis
   );
   const targets = new Map<string, Target>();
   for (const x of guides) for (const s of x.steps) targets.set(s.target, all.get(s.target)!);
-  return { guides, targets };
+  const runs = await loadRuns(env, appId, m);
+  for (const id of runs.keys()) if (!guides.some((x) => x.id === id)) runs.delete(id);
+  return runs.size ? { guides, targets, runs } : { guides, targets };
 }
 
 /** The widget's shape: page names and paths from the user's manifest, no status or learning fields. */

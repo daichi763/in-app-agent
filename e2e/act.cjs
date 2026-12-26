@@ -53,7 +53,7 @@ async function main() {
   try {
     await check("A1 名前が完全に同じものだけを見つける。目印でも名前を比べ、CSS は使わない", async () => {
       const two = `<button id="a">保存する</button><button id="b">保存する（下書き）</button>`;
-      same(await exact(two, one({ role: "button", name: "保存" })), [], "含むだけ");
+      same(await exact(`<button id="b">保存する（下書き）</button>`, one({ role: "button", name: "保存する" })), [], "含むだけのものが1つ");
       same(await exact(two, one({ role: "button", name: "保存する" })), ["a"], "ちょうど同じ");
       same(await exact(`<button id="a"> 保存\n する </button>`, one({ role: "button", name: "保存 する" })), ["a"], "空白をならす");
       same(await exact(`<button id="a">保存する</button><button id="b">保存する</button>`, one({ role: "button", name: "保存する" })), [], "2つある");
