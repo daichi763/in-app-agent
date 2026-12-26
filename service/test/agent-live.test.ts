@@ -1,12 +1,12 @@
 import { env } from "cloudflare:test";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AppError } from "../src/apps";
 import { modelFor, requestParams, runLiveTurn, runLiveWithFallback, type AppPort } from "../src/agent-live";
 import { anthropicDriver, openaiDriver, type OpenAIClient, type OpenAIResponse } from "../src/drivers";
-import type { AgentEvent, Passport, Trigger, View } from "../src/contract";
+import type { AgentEvent, Manifest, Passport, Trigger, View } from "../src/contract";
 import type { ModelClient } from "../src/model";
 import { declineProposal, factsKey, type ProposalStore } from "../src/proposals";
-import { GUIDES as set, M } from "./fixtures";
+import { GUIDES as set, GUIDES_WITH_RUNS, M, M_RUN } from "./fixtures";
 import type { GuideSet } from "../src/guides";
 
 type Block = Record<string, unknown>;
@@ -41,13 +41,13 @@ const app = (over: Partial<AppPort> = {}): AppPort => ({
 });
 
 let n = 0;
-async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string; view?: View; guides?: GuideSet } = {}) {
+async function turn(trigger: Trigger, replies: any[], opts: { session?: any; app?: AppPort; role?: string; tenant?: string; view?: View; guides?: GuideSet; manifest?: Manifest } = {}) {
   const tenant = opts.tenant ?? `live${++n}`;
   const passport: Passport = { app_id: "shiftnote", tenant_id: tenant, user_id: "u0", name: "森", role: opts.role ?? "manager", exp: 2e9 };
   const session = opts.session ?? { messages: [], notes: [], store: { seq: 0, proposals: new Map() } as ProposalStore };
   const events: AgentEvent[] = [];
   const s = scripted(replies);
-  await runLiveTurn({ trigger, passport, manifest: M, app: opts.app ?? app(), driver: anthropicDriver(s.client), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view, guides: opts.guides });
+  await runLiveTurn({ trigger, passport, manifest: opts.manifest ?? M, app: opts.app ?? app(), driver: anthropicDriver(s.client), env, session, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0, view: opts.view, guides: opts.guides });
   return { events, calls: s.calls, session, tenant };
 }
 
@@ -478,4 +478,107 @@ it("get_attention leaves out declined and snoozed items", async () => {
   const r = await turn(ask, [msg([use("a1", "get_attention", {})], "tool_use"), msg([], "end_turn")], { session, app: app({ attention: async () => ({ items, total: 2 }) }) });
   const content = r.calls[1].messages.at(-1).content[0].content;
   expect(JSON.parse(content)).toEqual({ items: [], total: 0 });
+});
+
+// ---------- plan cards and wishes ----------
+
+const NOV = { from: "2026-11-01", to: "2026-11-30" };
+const done = () => msg([text("よろしければボタンを押してください。")], "end_turn");
+/** One user turn in which the model calls the tool once. */
+const callOnce = (name: string, input: unknown, opts: Parameters<typeof turn>[2] = {}) =>
+  turn({ kind: "user_message", text: "先月の日報をCSVで" }, [msg([use("t1", name, input)], "tool_use"), done()], { guides: GUIDES_WITH_RUNS, manifest: M_RUN, ...opts });
+const toolResult = (r: Awaited<ReturnType<typeof turn>>) => r.calls[1].messages.at(-1).content[0];
+
+it("propose_run shows a card, keeps the plan and calls no app", async () => {
+  const used: string[] = [];
+  const spy = app({ action: async (n) => (used.push(n), { ok: true, message: "" }), read: async (n) => (used.push(n), { rows: [], total: 0 }), attention: async () => (used.push("attention"), { items: [], total: 0 }) });
+  const r = await callOnce("propose_run", { guide_id: "export_reports", values: NOV }, { app: spy });
+  expect(r.events.filter((e) => e.type === "plan")).toEqual([
+    {
+      type: "plan",
+      plan: {
+        id: "r1", title: "日報を CSV で書き出す",
+        lines: ["日報の画面を開く", "期間のはじめを「2026年11月1日」にする", "期間のおわりを「2026年11月30日」にする", "［CSV を書き出す］を押す"],
+        notes: ["部署: 画面の初めの値のまま"], effect: "データは変わりません。",
+      },
+    },
+  ]);
+  expect(r.session.store.plan).toMatchObject({ id: "r1", guide_id: "export_reports", version: M_RUN.version, effect: "view", values: NOV, user_fills: [], status: "open", createdAt: Date.UTC(2026, 11, 15, 3) });
+  expect(r.session.store.plan.run_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(toolResult(r)).toMatchObject({ content: "計画カードを表示しました（日報を CSV で書き出す）。まだ何も実行していません。ユーザーの選択を待っています。" });
+  expect(toolResult(r).is_error ?? false).toBe(false);
+  expect(used).toEqual([]);
+});
+
+it("a second plan replaces the first; a wrong one leaves it alone", async () => {
+  const first = await callOnce("propose_run", { guide_id: "export_reports", values: NOV });
+  const id = first.session.store.plan.run_id;
+  const wrong = await callOnce("propose_run", { guide_id: "export_reports", values: { from: "2026-10-01" } }, { session: first.session });
+  expect(wrong.events.some((e) => e.type === "plan")).toBe(false);
+  expect(first.session.store.plan.run_id).toBe(id);
+  await callOnce("propose_run", { guide_id: "create_notice", values: { title: "年末", body: "休みます" } }, { session: first.session });
+  expect(first.session.store.plan).toMatchObject({ id: "r2", guide_id: "create_notice" });
+  expect(first.session.store.plan.run_id).not.toBe(id);
+});
+
+it("propose_run says what is missing instead of showing a card", async () => {
+  const r = await callOnce("propose_run", { guide_id: "export_reports", values: { from: "2026-11-01" } });
+  expect(toolResult(r)).toMatchObject({ is_error: true, content: "必須の条件「期間のおわり」がありません。利用者に聞くか、user_fills に入れてください。" });
+  expect(r.events.some((e) => e.type === "plan")).toBe(false);
+  expect(r.session.store.plan).toBeUndefined();
+});
+
+it("tells the model which fields the user fills in, also when a contact detail was among the values", async () => {
+  const r = await callOnce("propose_run", { guide_id: "create_notice", values: { title: "連絡先", body: "090-1234-5678 まで" } });
+  expect(toolResult(r).content).toBe("計画カードを表示しました（お知らせを作る）。まだ何も実行していません。「本文」は利用者が画面で入れます。ユーザーの選択を待っています。");
+  expect(JSON.stringify([r.events, r.session.store.plan])).not.toContain("090-1234");
+});
+
+it("propose_run on a guide without a run is refused", async () => {
+  for (const guide_id of ["delete_notice", "nothing", undefined]) {
+    const r = await callOnce("propose_run", { guide_id, values: {} });
+    expect(toolResult(r)).toMatchObject({ is_error: true, content: "guide_id は「代わりに操作できる手順」にある id にしてください。" });
+    expect(r.session.store.plan).toBeUndefined();
+  }
+});
+
+it("propose_request masks contact details before showing them, and sends nothing yet", async () => {
+  const r = await callOnce("propose_request", { wish: "会計ソフトとつなぎたい", purpose: "経理（03-1234-5678）の入力を減らしたい" });
+  expect(r.events.filter((e) => e.type === "wish")).toEqual([{ type: "wish", wish: { id: "q1", wish: "会計ソフトとつなぎたい", purpose: "経理（***）の入力を減らしたい" } }]);
+  expect(r.session.store.wish).toEqual({ id: "q1", wish: "会計ソフトとつなぎたい", purpose: "経理（***）の入力を減らしたい", createdAt: Date.UTC(2026, 11, 15, 3) });
+  expect(toolResult(r)).toMatchObject({ content: "要望のカードを表示しました。ユーザーの選択を待っています。" });
+  expect(toolResult(r).is_error ?? false).toBe(false);
+});
+
+it("propose_request works in an app without guides, and refuses blank or long texts", async () => {
+  const plain = await callOnce("propose_request", { wish: "PDF にしたい", purpose: "本部に送る" }, { guides: undefined, manifest: M });
+  expect(plain.events.some((e) => e.type === "wish")).toBe(true);
+  for (const input of [{ wish: "PDF にしたい" }, { wish: " ", purpose: "x" }, { wish: "あ".repeat(201), purpose: "x" }]) {
+    const r = await callOnce("propose_request", input);
+    expect(toolResult(r)).toMatchObject({ is_error: true, content: "wish（やりたいこと）と purpose（何のためか）は、それぞれ1〜200文字の文にしてください。" });
+  }
+});
+
+it("a short call cannot show either card", async () => {
+  for (const name of ["propose_run", "propose_request"]) {
+    const r = await turn({ kind: "external_event", text: "x" }, [msg([use("t1", name, { guide_id: "export_reports", values: NOV, wish: "a", purpose: "b" })], "tool_use", "claude-haiku-5-5"), msg([text("はい。")], "end_turn", "claude-haiku-5-5")], { guides: GUIDES_WITH_RUNS, manifest: M_RUN });
+    expect(r.calls[1].messages.at(-1).content[0]).toMatchObject({ is_error: true, content: `不明なツール: ${name}` });
+  }
+});
+
+it("after a card is on screen, an AI error ends the turn with a notice instead of a second answer", async () => {
+  for (const [name, input] of [["propose_run", { guide_id: "export_reports", values: NOV }], ["propose_request", { wish: "a", purpose: "b" }]] as const) {
+    const events: AgentEvent[] = [];
+    let rules = 0;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runLiveWithFallback({
+      trigger: { kind: "user_message", text: "x" }, passport: { app_id: "shiftnote", tenant_id: `cut-${name}`, user_id: "u0", name: "森", role: "manager", exp: 2e9 },
+      app: app(), driver: anthropicDriver(scripted([msg([use("t1", name, input)], "tool_use")]).client), env,
+      session: { messages: [], notes: [], store: { seq: 0, proposals: new Map() } }, emit: (e) => events.push(e), now: () => Date.UTC(2026, 11, 15, 3), typingMs: 0,
+      manifest: async () => M_RUN, rules: async () => void rules++, guides: async () => GUIDES_WITH_RUNS,
+    });
+    err.mockRestore();
+    expect(events.at(-1)).toEqual({ type: "notice", text: "AIとの接続が途中で切れました。もう一度お試しください。" });
+    expect(rules).toBe(0);
+  }
 });

@@ -4,7 +4,7 @@
 import { AppError, type AppClient } from "./apps";
 import { recordUsage } from "./budget";
 import { accountStatus, claimCreditAlert, type CreditAlert } from "./credits";
-import type { Emit, Env, Manifest, Passport, Trigger, View } from "./contract";
+import type { AgentEvent, Emit, Env, Manifest, Passport, Trigger, View } from "./contract";
 import { runRulesTurn, STOPPED_NOTICE } from "./agent-rules";
 import type { Driver, Step, ToolResult, ToolUse } from "./drivers";
 import { modelInfo, type Provider } from "./models";
@@ -12,6 +12,8 @@ import { buildSystem, buildTools, describeScreen, describeTrigger } from "./prom
 import { EMPTY_GUIDES, findPlaces, guideForAction, toClientGuide, type ClientGuide, type GuideSet } from "./guides";
 import { registerProposals, validateProposals, visibleProposals, withoutSetAside, type ProposalStore } from "./proposals";
 import { validateReplies } from "./replies";
+import { makeWish, toClientWish } from "./requests";
+import { makePlan } from "./runs";
 import { redact } from "./redact";
 
 export type AppPort = Pick<AppClient, "attention" | "read" | "helpSearch" | "action">;
@@ -24,6 +26,8 @@ const MAX_RETRIES = 2;
 const DEFAULT_ROUTE = "claude-sonnet-5-5";
 /** Alerts about buying credits link to the app's billing page; the cap ones do not. */
 const BUY_ALERTS: ReadonlySet<CreditAlert> = new Set(["allowance_80", "allowance_100", "no_credits"]);
+/** Once one of these is on screen, the turn is not answered a second time by the rules. */
+const ON_SCREEN: ReadonlySet<AgentEvent["type"]> = new Set(["text", "proposals", "guide", "plan", "wish"]);
 
 export { requestParams } from "./drivers";
 
@@ -96,7 +100,7 @@ export async function runLiveTurn(ctx: {
   let emitted = false;
   const guides = ctx.guides ?? EMPTY_GUIDES;
   const say: Emit = (e) => {
-    if (e.type === "text" || e.type === "proposals" || e.type === "guide") emitted = true;
+    if (ON_SCREEN.has(e.type)) emitted = true;
     emit(e);
   };
 
@@ -228,6 +232,19 @@ export async function runLiveTurn(ctx: {
         say({ type: "replies", replies: v.replies.map((r) => redact(r)) });
         return result(`答えの候補を表示しました（${v.replies.join("、")}）。ユーザーの返事を待っています。`);
       }
+      if (u.name === "propose_run" && !short) {
+        const p = makePlan(session.store, guides, m, u.input, ctx.now());
+        if (!p.ok) return result(p.error, true);
+        say({ type: "plan", plan: p.card });
+        const labels = p.plan.user_fills.map((n) => `「${guides.runs!.get(p.plan.guide_id)!.params.find((x) => x.name === n)!.label}」`);
+        return result(`計画カードを表示しました（${p.plan.title}）。まだ何も実行していません。${labels.length ? `${labels.join("")}は利用者が画面で入れます。` : ""}ユーザーの選択を待っています。`);
+      }
+      if (u.name === "propose_request" && !short) {
+        const w = makeWish(session.store, u.input, ctx.now());
+        if (!w.ok) return result(w.error, true);
+        say({ type: "wish", wish: toClientWish(w.wish) });
+        return result("要望のカードを表示しました。ユーザーの選択を待っています。");
+      }
       if (u.name === "start_guide" || u.name === "point_at" || u.name === "find_place") return guideTool(u, result);
       emit({ type: "status", text: "確認しています…" });
       if (u.name === "get_attention") return result(JSON.stringify(await attention()));
@@ -324,7 +341,7 @@ export async function runLiveWithFallback(
   }
   let shown = false;
   const emit: Emit = (e) => {
-    if (e.type === "text" || e.type === "proposals" || e.type === "guide") shown = true;
+    if (ON_SCREEN.has(e.type)) shown = true;
     ctx.emit(e);
   };
   try {

@@ -3,6 +3,8 @@
 // and labels; the action's params stay here.
 import { Validator } from "@cfworker/json-schema";
 import type { AttentionItem, AttentionList, ClientProposal, Manifest, Priority, Proposal, ProposalOption } from "./contract";
+import type { Wish } from "./requests";
+import type { RunPlan } from "./runs";
 
 export const LIMITS = { proposals: 5, options: 3, label: 20, title: 40, summary: 300 } as const;
 export const BUILTIN_ACTIONS = ["open_page", "dismiss"] as const;
@@ -27,8 +29,9 @@ export type Declined = { kind: string; facts?: string; at: number; changed?: boo
 /**
  * logins: how many times the user logged in to this room (done cards block their item until the next one).
  * declined: items kept away until their facts change.
+ * plan / wish: the one plan card and the one wish card (never among the proposals: they are not counted, put off or declined).
  */
-export type ProposalStore = { seq: number; proposals: Map<string, Proposal>; logins?: number; declined?: Declined[] };
+export type ProposalStore = { seq: number; proposals: Map<string, Proposal>; logins?: number; declined?: Declined[]; plan?: RunPlan; wish?: Wish };
 
 const PRIORITIES = new Set(["high", "normal", "low"]);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

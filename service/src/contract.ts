@@ -2,6 +2,8 @@
 // Every other module takes its types from here.
 import type { CreditAlert } from "./credits";
 import type { ClientGuide } from "./guides";
+import type { ClientWish } from "./requests";
+import type { ClientPlan } from "./runs";
 
 export type JsonSchema = Record<string, unknown>;
 export type Priority = "high" | "normal" | "low";
@@ -93,6 +95,8 @@ export type AgentEvent =
   | { type: "silent" }
   | { type: "guide"; guide: ClientGuide }
   | { type: "replies"; replies: string[] }
+  | { type: "plan"; plan: ClientPlan }
+  | { type: "wish"; wish: ClientWish }
   | { type: "done" };
 export type Emit = (e: AgentEvent) => void;
 

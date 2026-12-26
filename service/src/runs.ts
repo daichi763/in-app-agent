@@ -1,7 +1,8 @@
 // Doing it for the user: a guide that Mimo may operate itself ("run"), once the app and an operator agreed.
 // The AI only names the guide and the values. What the card says and what the widget does come from the learned steps.
 import type { Env, Manifest } from "./contract";
-import type { ClientGuide, Target } from "./guides";
+import type { ClientGuide, GuideSet, Target } from "./guides";
+import type { ProposalStore } from "./proposals";
 import { redact } from "./redact";
 
 /** What learning saw happen. "unknown" is treated as "change"; "none" is never operated. */
@@ -158,6 +159,30 @@ export function checkValues(run: RunDef, values: unknown, userFills: unknown): {
     else out[p.name] = text;
   }
   return { ok: true, values: out, user_fills };
+}
+
+/** The user's one open plan. Nothing is done yet: only /v1/choose starts it. A wrong request leaves the plan before it. */
+export function makePlan(store: ProposalStore, set: GuideSet, m: Manifest, input: unknown, now: number): { ok: true; plan: RunPlan; card: ClientPlan } | { ok: false; error: string } {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const guide = set.guides.find((g) => g.id === i.guide_id);
+  const run = guide && set.runs?.get(guide.id);
+  if (!guide || !run) return { ok: false, error: "guide_id は「代わりに操作できる手順」にある id にしてください。" };
+  const v = checkValues(run, i.values, i.user_fills);
+  if (!v.ok) return v;
+  const plan: RunPlan = {
+    id: `r${++store.seq}`,
+    run_id: crypto.randomUUID(),
+    guide_id: guide.id,
+    title: guide.title,
+    version: run.verified_version,
+    effect: run.effect,
+    values: v.values,
+    user_fills: v.user_fills,
+    createdAt: now,
+    status: "open",
+  };
+  store.plan = plan;
+  return { ok: true, plan, card: toClientPlan(plan, run, m) };
 }
 
 // ---------- what the user reads and the widget does ----------

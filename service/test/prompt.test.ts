@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { buildSystem, buildTools, describeScreen, describeTrigger } from "../src/prompt";
 import type { Proposal } from "../src/contract";
-import { EMPTY_GUIDES } from "../src/guides";
-import { GUIDES as set, M } from "./fixtures";
+import { EMPTY_GUIDES, type GuideSet } from "../src/guides";
+import { EXPORT, GUIDES as set, GUIDES_WITH_RUNS as withRuns, M, M_RUN, NOTICE } from "./fixtures";
 
 it("builds one tool per read plus the fixed tools, deterministically", () => {
   const t = buildTools(M, { short: false });
-  expect(t.map((x) => x.name)).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "suggest_replies", "propose_actions"]);
+  expect(t.map((x) => x.name)).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "suggest_replies", "propose_request", "propose_actions"]);
   expect(JSON.stringify(buildTools(M, { short: false }))).toBe(JSON.stringify(t));
   expect(buildTools(M, { short: true }).map((x) => x.name)).toEqual(["get_attention", "propose_actions"]);
   expect(t.every((x) => x.eager_input_streaming === true)).toBe(true);
@@ -95,8 +95,8 @@ it("tells the model to answer a request with a button, or with the screen and st
   expect(s).toContain("頼まれた作業が「操作」にあれば、propose_actions でその操作のボタンを出す");
   expect(s).toContain("実行した・送ったとは言わない");
   expect(s).toContain("対象がはっきりしないときは、ボタンを出す前に聞き返す");
-  // A request that no action covers: say so, open the screen, give short steps.
-  expect(s).toContain("「操作」にない作業は、自分では実行できないと短く伝え");
+  // A request that no action covers: the nearest way first, a wish to the operator last.
+  expect(s).toContain("「操作」にない作業は、下の「操作にない作業を頼まれたとき」の順に考える。");
   expect(s).toContain("open_page の選択肢");
 });
 
@@ -133,7 +133,7 @@ it("lists offered guides by id, title and phrases only, and adds the guide tools
   expect(buildSystem(M)).toBe(buildSystem(M, EMPTY_GUIDES)); // unchanged without guides (prompt cache)
   expect(buildSystem(M)).not.toContain("start_guide");
   const names = (o: any) => buildTools(M, o).map((t) => t.name);
-  expect(names({ short: false, guides: set })).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "start_guide", "find_place", "point_at", "suggest_replies", "propose_actions"]);
+  expect(names({ short: false, guides: set })).toEqual([...M.reads.map((r) => r.name), "get_attention", "search_help", "start_guide", "find_place", "point_at", "suggest_replies", "propose_request", "propose_actions"]);
   expect(names({ short: true, guides: set })).toEqual(["get_attention", "propose_actions"]);
   expect(names({ short: false })).not.toContain("start_guide");
   expect(names({ short: false, guides: EMPTY_GUIDES })).not.toContain("start_guide");
@@ -155,4 +155,74 @@ it("tells the model about 後で/断る on every card and about reply buttons", 
   expect(sys).toContain("どのカードにもサービスが「後で」「断る」を付けるので、見送りの選択肢は付けない");
   expect(sys).toContain("suggest_replies");
   expect(sys).not.toContain("見送りは dismiss");
+});
+
+// ---------- requests no action covers ----------
+
+const orderOf = (s: string) => s.slice(s.indexOf("# 操作にない作業を頼まれたとき"), s.indexOf("# 注意")).split("\n").filter((l) => /^\d\. /.test(l));
+
+it("goes through the ways this user has, from the nearest, and ends with a wish to the operator", () => {
+  const plain = orderOf(buildSystem(M));
+  expect(plain.map((l) => l.split("、")[0].slice(0, 16))).toEqual(["1. search_help の", "2. どれもなければ", "3. それでも足りなければ「ご要"]);
+  expect(plain[1]).toContain("何のためか（何を、どこで使いたいか）を1回だけ聞く");
+  expect(plain[1]).toContain("確かめていないことは言わない");
+  expect(plain[2]).toContain("propose_request");
+  const guided = orderOf(buildSystem(M, set));
+  expect(guided).toHaveLength(4);
+  expect(guided[0]).toContain("start_guide");
+  const run = orderOf(buildSystem(M_RUN, withRuns));
+  expect(run).toHaveLength(5);
+  expect(run[0]).toContain("propose_run");
+  expect(run[1]).toContain("start_guide");
+});
+
+it("without runs the model hears nothing about operating for the user", () => {
+  for (const s of [buildSystem(M), buildSystem(M, set), buildSystem(M_RUN, { ...withRuns, runs: undefined }), buildSystem(M_RUN, { ...withRuns, runs: new Map() })]) {
+    expect(s).not.toContain("propose_run");
+    expect(s).not.toContain("代わりに操作");
+  }
+  const names = (guides?: GuideSet) => buildTools(M, { short: false, guides }).map((t) => t.name);
+  expect(names(set)).not.toContain("propose_run");
+  expect(names({ ...withRuns, runs: new Map() })).not.toContain("propose_run");
+  expect(names()).toContain("propose_request");
+});
+
+it("lists runs with their conditions, and never their places or step text", () => {
+  const s = buildSystem(M_RUN, withRuns);
+  expect(s).toContain("# 代わりに操作できる手順（propose_run に使う）");
+  expect(s).toContain("- export_reports: 日報を CSV で書き出す。条件: from=期間のはじめ［必須・日付］、to=期間のおわり［必須・日付］、dept=部署［任意・選択］\n  聞き方: from「いつからの日報にしますか？」、to「いつまでの日報にしますか？」");
+  expect(s).toContain("- create_notice: お知らせを作る。条件: title=題名［必須・文字］、body=本文［必須・長い文字］");
+  for (const x of ["期間のはじめの欄", "reports.csv", "保存する］を押します", "どの部署にしますか？"]) expect(s).not.toContain(x);
+  expect(s).toContain("1つの頼みごとで2回まで");
+  expect(buildSystem(M_RUN, withRuns)).toBe(s);
+  // 「やってほしい」 no longer means a button only.
+  expect(s).toContain("「やり方を知りたい」は案内、「やってほしい」は propose_actions のボタンか propose_run の計画カード。");
+});
+
+it("writes choices that are the same everywhere, and a run without conditions", () => {
+  const scope = { name: "scope", label: "公開範囲", kind: "choice" as const, required: false, ask: "", choices: ["全員", "店長だけ"] };
+  const runs = new Map([["create_notice", { ...NOTICE, params: [scope] }], ["export_reports", { ...EXPORT, params: [] }]]);
+  const s = buildSystem(M_RUN, { ...withRuns, runs });
+  expect(s).toContain("- create_notice: お知らせを作る。条件: scope=公開範囲［任意・選択。候補: 全員／店長だけ］");
+  expect(s).toContain("- export_reports: 日報を CSV で書き出す。条件なし");
+  expect(s).not.toContain("聞き方:");
+});
+
+it("marks careful guides, which it only points at", () => {
+  const s = buildSystem(M_RUN, withRuns);
+  expect(s).toContain("- delete_notice: お知らせを削除する（大切な操作）（言い換え: お知らせを消したい）");
+  expect(s).toContain("「大切な操作のため、場所のご案内だけします。」と添えて start_guide で案内する");
+  expect(s).toContain("- create_notice: お知らせを作る（言い換え:");
+  expect(buildSystem(M, set)).not.toContain("大切な操作");
+});
+
+it("offers the run tool with this user's runs only, and neither new tool on short calls", () => {
+  const tools = buildTools(M_RUN, { short: false, guides: withRuns });
+  expect(tools.map((t) => t.name).slice(-6)).toEqual(["find_place", "point_at", "propose_run", "suggest_replies", "propose_request", "propose_actions"]);
+  const run = tools.find((t) => t.name === "propose_run")!.input_schema as any;
+  expect(run.properties.guide_id.enum).toEqual(["create_notice", "export_reports"]);
+  expect(run.required).toEqual(["guide_id", "values"]);
+  const wish = tools.find((t) => t.name === "propose_request")!.input_schema as any;
+  expect([wish.required, wish.properties.wish.maxLength, wish.properties.purpose.maxLength]).toEqual([["wish", "purpose"], 200, 200]);
+  expect(buildTools(M_RUN, { short: true, guides: withRuns }).map((t) => t.name)).toEqual(["get_attention", "propose_actions"]);
 });
