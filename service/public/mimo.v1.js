@@ -1447,8 +1447,8 @@
     auto.put = [...auto.put.filter((k) => k !== i), i];
     saveGuide();
     await sleep(300);
+    await until(() => (els = locateStep(run, step)).length === 1, 4000, alive, 200); // 入れるたびに画面を描き直すアプリでは、欄が戻るのを待つ
     if (!alive()) return;
-    els = locateStep(run, step);
     if (els.length !== 1) return handOver(run, "mismatch", RUN_TEXT.differs);
     if (!hasValue(els[0], step.do, step.value)) {
       auto.put = auto.put.filter((k) => k !== i);

@@ -153,6 +153,18 @@ const PAGES = {
   "/closed": html(button("探す"), `location.replace("/home");`),
   "/clears": html(`<label>題名<input id="t"></label>${button("見直す", '$("#t").value = ""')}${button("消す", '$("#t").remove()')}${button("探す", "fetch(`/api/find`)")}`),
   "/short": html(`<label>略号<input id="t" maxlength="2"></label><label>時間<input id="h" inputmode="numeric"></label>${button("探す", "fetch(`/api/find?t=` + encodeURIComponent($(`#t`).value) + `&h=` + $(`#h`).value)")}`),
+  // 条件を変えるたびに読み直し、画面を描き直す
+  "/redraw": html(
+    "<main></main>",
+    `const at = { from: "", to: "" };
+     const draw = async () => {
+       $("main").textContent = "読み込み中";
+       await fetch("/api/slow?" + new URLSearchParams(at));
+       $("main").innerHTML = '<label>から<input type="date" id="from" value="' + at.from + '"></label><label>まで<input type="date" id="to" value="' + at.to + '"></label><a href="/csv">CSV 出力</a>';
+       for (const k of ["from", "to"]) $("#" + k).onchange = () => { at[k] = $("#" + k).value; draw(); };
+     };
+     draw();`,
+  ),
   // 利用者の段
   "/user": html(
     `<table><tr><th>名前</th><th>操作</th></tr>${[1, 2, 3].map((n) => `<tr><td>${n}</td><td>${button("選ぶ", `window.row = (window.row ?? "") + ${n}`)}</td></tr>`).join("")}</table>
@@ -515,6 +527,11 @@ async function main() {
         [one("/server", click("保存")), seen(), "関係のない場所へ書く"],
         [one("/server", click("探す")), seen(), "関係のない場所から読む"],
       );
+    }],
+    ["T16 条件を変えるたびに画面を描き直すアプリでも、欄が戻るのを待って続ける", async () => {
+      const period = (name) => step("fill", "date", name, { param: name === "から" ? "from" : "to", value: TODAY });
+      const t = await replay("/redraw", [period("から"), period("まで"), step("click", "link", "CSV 出力")]);
+      same([t.failed, t.steps.at(-1), t.server.at(-1)], [undefined, seen({ download: true }), `/api/slow?from=${TODAY}&to=${TODAY}`], "最後まで");
     }],
   ];
   const picked = queue.filter(([name]) => !ONLY.length || ONLY.includes(name.split(" ")[0]));

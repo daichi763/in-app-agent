@@ -89,13 +89,13 @@ export function replayPage({ locateTarget, pressable, hasValue, putValue }) {
       const v = trial(el, kind, value, user);
       return { ...out, how: kind, value: v, put: v !== undefined && putValue(el, kind, v) };
     },
-    /** 入れた欄が、すべて見えて入れた値のままなら null。 */
+    /** 入れた欄が、すべて見えて入れた値のままなら null。見えなければ "gone"、値が違えば "changed"。 */
     off(puts) {
       let why = null;
       for (const { target, how, value } of puts) {
         const els = places(target, false);
-        if (els.length !== 1) return "入れた欄が見えなくなりました";
-        if (!hasValue(els[0], how, value)) why = "入れた値が残りませんでした";
+        if (els.length !== 1) return "gone";
+        if (!hasValue(els[0], how, value)) why = "changed";
       }
       return why;
     },

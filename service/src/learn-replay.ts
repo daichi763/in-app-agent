@@ -69,6 +69,13 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
       await sleep(every);
     }
   };
+  /** The fields that were filled in: why they are not as they should be, or null. */
+  const off = async (puts: Put[], ms = 0): Promise<string | null> => {
+    let why: "gone" | "changed" | null = null;
+    // An app may draw its page anew for every value: the field is away for a moment.
+    await until(async () => (why = await ask<typeof why>(`off(${JSON.stringify(puts)})`, 4)) !== "gone", ms);
+    return why && { gone: "入れた欄が見えなくなりました", changed: "入れた値が残りませんでした" }[why];
+  };
   /** Waits for a step's place as long as the widget does. The reason when it does not come. */
   const reach = async (target: Target, user: boolean): Promise<string | null> => {
     let at = { n: 0, ready: false };
@@ -161,8 +168,8 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
         const why = s.target ? await reach(s.target, user) : "場所が見つかりません";
         if (why || !s.target) return fail(why ?? "");
         if (last && !user) {
-          const off = await ask<string | null>(`off(${JSON.stringify(puts)})`, 4);
-          if (off) return fail(off);
+          const bad = await off(puts);
+          if (bad) return fail(bad);
         }
         await late();
 
@@ -173,8 +180,8 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
           if (!did.put) return fail("値を入れられませんでした");
           const put: Put = { target: s.target, how: did.how, value: did.value! };
           await sleep(300);
-          const off = await ask<string | null>(`off(${JSON.stringify([put])})`, 4);
-          if (off) return fail(off);
+          const bad = await off([put], FIND_MS);
+          if (bad) return fail(bad);
           puts.push(put);
         }
         await settle();

@@ -634,6 +634,18 @@ async function main() {
         }));
       }],
 
+      ["R21 条件を変えるたびに画面を描き直すアプリでも、欄が戻るのを待って最後まで進む", async () => {
+        const page = await as("r21", { app: (js) => js.replace("period[e.target.dataset.period] = e.target.value;", '{ $& view.textContent = "読み込み中"; setTimeout(render, 1200); }') });
+        await plan(page, CSV);
+        const download = page.waitForEvent("download", { timeout: 30000 });
+        download.catch(() => {});
+        await offer(page, "代わりに操作する").click();
+        await says(page, "［CSV を書き出す］を押しました。ダウンロードをご確認ください。", 25000);
+        const csv = fs.readFileSync(await (await download).path(), "utf8");
+        expect(csv.startsWith("期間,2026-11-01,2026-11-30,"), `CSV の1行目: ${csv.split("\r\n")[0]}`);
+        same(await ended("r21"), ["finished"], "終わりの知らせ");
+      }],
+
       ["R12a できない頼みごと: 伏せたあとの要望をカードに出し、［伝える］で運営に残す", async () => {
         const page = await as("r12");
         await plan(page, WISH);
