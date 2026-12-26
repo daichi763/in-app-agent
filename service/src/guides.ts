@@ -4,7 +4,7 @@
 import type { Env, Manifest, Passport } from "./contract";
 
 export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
-export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox";
+export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox" | "date";
 export type Locator = { mark?: string; role?: Role; name?: string; near?: string; css?: string };
 export type Target = { id: string; page: string; label: string; description: string; kind: "one" | "scope"; locator: Locator };
 export type GuideStep = { page: string; target: string; say: string; advance: "click" | "next" };

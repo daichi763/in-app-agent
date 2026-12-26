@@ -89,6 +89,14 @@ async function main() {
       expect(same(ph2, ["a"]), `placeholder: got ${JSON.stringify(ph2)}`);
     });
 
+    await check("日付と月の欄を名前で見つける", async () => {
+      const html = `<label>期間のはじめ<input type="date" data-t="a"></label><label>期間のおわり<input type="date" data-t="b"></label><label>対象の月<input type="month" data-t="c"></label><label>期間のはじめ<input data-t="d"></label>`;
+      const got = await find(html, one({ role: "date", name: "期間のはじめ" }));
+      expect(same(got, ["a"]), `date: got ${JSON.stringify(got)}`);
+      const month = await find(html, one({ role: "date", name: "対象の月" }));
+      expect(same(month, ["c"]), `month: got ${JSON.stringify(month)}`);
+    });
+
     await check("CSS で見つける（役割と名前がない場所）", async () => {
       const got = await find(`<div id="view"><p class="page-note">打刻修正の申請</p><table data-t="a"><tr><td>x</td></tr></table></div><div><h2>有給</h2><table data-t="b"><tr><td>y</td></tr></table></div>`, one({ css: "table", near: "打刻修正" }));
       expect(same(got, ["a"]), `got ${JSON.stringify(got)}`);

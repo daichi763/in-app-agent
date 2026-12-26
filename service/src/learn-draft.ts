@@ -16,7 +16,7 @@ export type Drafted = { draft: Draft; usage: Usage[]; model: string };
 
 export const LEARN_LIMITS = { guides: 10, steps: 8, targets: 40 } as const;
 const ID = /^[a-z0-9][a-z0-9_.-]{0,59}$/;
-const ROLES = ["button", "link", "textbox", "checkbox", "combobox"];
+const ROLES = ["button", "link", "textbox", "checkbox", "combobox", "date"];
 
 export type LearnErrorCode = "not_learner" | "login_failed" | "no_browser" | "no_key" | "over_cap" | "draft_invalid" | "app_error";
 export class LearnError extends Error {

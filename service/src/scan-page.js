@@ -4,7 +4,7 @@
 // 読まないもの: 入力欄の値、表のセルの文字、表のセルの中のリンク（行のデータ）、ミモ自身の部品。
 
 /**
- * @returns {{ title: string, items: { role: "button"|"link"|"textbox"|"checkbox"|"combobox", name: string, near: string, mark: string|null, count: number, box: { x: number, y: number, w: number, h: number } }[] }}
+ * @returns {{ title: string, items: { role: "button"|"link"|"textbox"|"checkbox"|"combobox"|"date", name: string, near: string, mark: string|null, count: number, box: { x: number, y: number, w: number, h: number } }[] }}
  */
 export function scanPage() {
   const doc = document;
@@ -19,6 +19,7 @@ export function scanPage() {
       "input:not([type]), input[type=text], input[type=search], input[type=email], input[type=tel], input[type=number], input[type=password], textarea, [role=textbox], [role=searchbox]",
     checkbox: "input[type=checkbox], [role=checkbox]",
     combobox: "select, [role=combobox]",
+    date: "input[type=date], input[type=month]",
   };
   const SECTION_HEADS = "h1, h2, h3, h4, caption, legend, .page-note";
   const visible = (el) => {

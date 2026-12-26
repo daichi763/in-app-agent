@@ -75,8 +75,10 @@
   // 目印 → 役割と名前（近くの手がかりで絞る）→ CSS の順に試し、最初に見つかった段で決める。
   // 見えるものだけを数え、ミモ自身の部品（.agent-layer の中）は除く。
   // kind "one" はちょうど1つに絞れたときだけ返し、"scope"（一覧の行ごとにある場所）は当てはまるすべてを返す。
+  // exact（代わりに操作するとき）は、役割と名前が完全に同じものだけ。目印で見つけても名前を比べ、
+  // 「名前を含む」と CSS は使わない。目印の付いたものの名前が違えば、画面が手順と違うので、ほかを探さない。
   // この印の間は外の変数を使わない（e2e/locate.cjs が取り出して確かめる）。
-  function locateTarget(target, doc = document) {
+  function locateTarget(target, doc = document, exact = false) {
     const loc = (target && target.locator) || {};
     const view = doc.defaultView || window;
     const squash = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
@@ -87,6 +89,7 @@
         "input:not([type]), input[type=text], input[type=search], input[type=email], input[type=tel], input[type=number], input[type=password], textarea, [role=textbox], [role=searchbox]",
       checkbox: "input[type=checkbox], [role=checkbox]",
       combobox: "select, [role=combobox]",
+      date: "input[type=date], input[type=month]",
     };
     const SECTION_HEADS = "h1, h2, h3, h4, caption, legend, .page-note";
     const HEADS = `${SECTION_HEADS}, th`;
@@ -162,25 +165,28 @@
       return found.length === 1 ? found : [];
     };
 
+    if (exact && !(loc.name && ROLES[loc.role])) return [];
     // 1. 目印
     const mark = loc.mark || target.id;
     if (mark) {
       const esc = view.CSS && view.CSS.escape ? view.CSS.escape(mark) : String(mark).replace(/["\\]/g, "\\$&");
-      const r = decide(all(`[data-mimo-target="${esc}"]`));
+      const marked = all(`[data-mimo-target="${esc}"]`);
+      const r = decide(exact ? marked.filter((el) => el.matches(ROLES[loc.role]) && nameOf(el) === squash(loc.name)) : marked);
       if (r) return r;
+      if (exact && marked.length) return [];
     }
     // 2. 役割と名前（ちょうど同じ → 含む）、手がかりで絞る
     if (loc.role && loc.name && ROLES[loc.role]) {
       const want = squash(loc.name);
       const cands = all(ROLES[loc.role]).map((el) => [el, nameOf(el)]);
       let found = cands.filter(([, n]) => n === want).map(([el]) => el);
-      if (!found.length) found = cands.filter(([, n]) => n.includes(want)).map(([el]) => el);
+      if (!found.length && !exact) found = cands.filter(([, n]) => n.includes(want)).map(([el]) => el);
       if (loc.near) found = found.filter((el) => byColumn(el, loc.near) || byHeading(el, loc.near));
       const r = decide(found);
       if (r) return r;
     }
     // 3. CSS
-    if (loc.css) {
+    if (loc.css && !exact) {
       let found = all(loc.css);
       if (loc.near) found = found.filter((el) => byHeading(el, loc.near));
       const r = decide(found);
@@ -189,6 +195,66 @@
     return [];
   }
   // </mimo-locate>
+
+  // <mimo-act>
+  // 代わりに操作するときの、押す・入れる部品。学習の確かめ（service/src/learn-browser.ts）でも同じものを使う。
+  // この印の間は外の変数を使わない（e2e/act.cjs が取り出して確かめる）。
+
+  /** いま押してよいか: 使える状態で、真ん中がほかのもの（重なった小窓など）に隠れていない。ミモ自身の部品は数えない。 */
+  function pressable(el) {
+    if (!el || !el.isConnected || el.matches(":disabled") || el.closest('[aria-disabled="true"]')) return false;
+    const r = [...el.getClientRects()].find((x) => x.width && x.height);
+    if (!r) return false;
+    const under = el.ownerDocument.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(".agent-layer"));
+    if (!under) return false; // outside the viewport
+    const label = under.closest("label");
+    return el.contains(under) || (!!label && label.control === el);
+  }
+
+  /** 利用者が自分で入れる欄か（連絡先・住所・生年月日・パスワード・カード番号・ファイル）。 */
+  function isPrivateField(el) {
+    if (/^(password|email|tel|file)$/i.test(el.type || "")) return true;
+    return (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).some((w) => /^(tel|email|street-address|address-|postal-code|bday|cc-)/.test(w));
+  }
+
+  /** 欄の値が、入れたい値と同じか。how は "fill"（文字・日付・月）・"select"（候補）・"check"（印）。 */
+  function hasValue(el, how, value) {
+    const lines = (s) => String(s).replace(/\r\n?/g, "\n");
+    const flat = (s) => String(s).normalize("NFKC").replace(/\s+/g, "");
+    if (how === "check") return (el.type === "checkbox" ? el.checked : el.getAttribute("aria-checked") === "true") === value;
+    if (how === "select") return !!el.selectedOptions && el.selectedOptions.length === 1 && flat(el.selectedOptions[0].label) === flat(value);
+    return typeof el.value === "string" && lines(el.value) === lines(value);
+  }
+
+  /** 値を入れる。入れてよい形でなければ、何も変えずに false。残ったかどうかは、少し待って hasValue で見る。 */
+  function putValue(el, how, value) {
+    if (!el || !el.isConnected || el.matches(":disabled")) return false;
+    const view = el.ownerDocument.defaultView;
+    const tell = () => ["input", "change"].forEach((t) => el.dispatchEvent(new view.Event(t, { bubbles: true })));
+    if (how === "check") {
+      if (typeof value !== "boolean") return false;
+      if (!hasValue(el, how, value)) el.click();
+      return true;
+    }
+    if (how === "select") {
+      if (el.tagName !== "SELECT" || el.multiple) return false;
+      const flat = (s) => String(s).normalize("NFKC").replace(/\s+/g, "");
+      const hits = [...el.options].filter((o) => flat(o.label) === flat(value));
+      if (hits.length !== 1 || hits[0].matches(":disabled")) return false;
+      el.selectedIndex = hits[0].index;
+      tell();
+      return true;
+    }
+    if (how !== "fill" || !/^(INPUT|TEXTAREA)$/.test(el.tagName) || el.readOnly || isPrivateField(el)) return false;
+    const text = String(value).replace(/\r\n?/g, "\n");
+    if (el.maxLength >= 0 && text.length > el.maxLength) return false;
+    // React などは要素に付けた value の入れ口で変化を見ているので、元の入れ口から入れて知らせる。
+    const proto = el.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+    tell();
+    return true;
+  }
+  // </mimo-act>
 
   // ---------- 状態 ----------
   const ui = buildDom();
