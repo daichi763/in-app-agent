@@ -2,7 +2,7 @@
 // Only guides that fit the user's own manifest are offered (GuideSet): approved, verified on the
 // manifest's current version, on pages the user can see, with every target present on its page.
 import type { Env, Manifest, Passport } from "./contract";
-import { loadRuns, type RunDef } from "./runs";
+import { adminRun, loadRuns, type AdminRun, type RunDef, type RunEffect } from "./runs";
 
 export type GuideStatus = "draft" | "approved" | "broken" | "disabled";
 export type Role = "button" | "link" | "textbox" | "checkbox" | "combobox" | "date";
@@ -232,8 +232,10 @@ export type AdminGuideRow = {
   learned_version: string | null; learned_at: number | null; verified_version: string | null; misses: number;
   /** Why learning could not verify it, or what it replaced. */
   note: string | null;
+  /** Doing it for the user: allowed, waiting for the operator, guidance only, or not learned. */
+  run: "allowed" | "waiting" | "none" | null;
 };
-export type AdminGuideDetail = Omit<AdminGuideRow, "steps"> & {
+export type AdminGuideDetail = Omit<AdminGuideRow, "steps" | "run"> & {
   phrases: string[];
   related_action: string | null;
   steps: {
@@ -245,6 +247,7 @@ export type AdminGuideDetail = Omit<AdminGuideRow, "steps"> & {
     /** The latest learning screenshot of the step's page (served at /v1/admin/learn/<app>/shots/<page>). */
     shot: { page: string; width: number; height: number } | null;
   }[];
+  run: AdminRun | null;
 };
 export type GuidePatch = { status?: "approved" | "disabled"; title?: string; phrases?: string[]; says?: string[] };
 
@@ -267,12 +270,16 @@ export async function adminGuideList(env: Env, appId: string | null, now: number
   if (app === null) return { apps, app, current_version: null, stale: 0, guides: [] as AdminGuideRow[] };
   const rows = await env.DB.prepare(
     `SELECT g.id, g.title, g.status, g.steps, g.learned_version, g.learned_at, g.verified_version, g.note,
-       (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = g.app_id AND m.guide_id = g.id AND m.at >= ?2) AS misses
-     FROM guides g WHERE g.app_id = ?1 ORDER BY g.id`,
+       (SELECT COUNT(*) FROM guide_misses m WHERE m.app_id = g.app_id AND m.guide_id = g.id AND m.at >= ?2) AS misses, r.effect, r.allowed
+     FROM guides g LEFT JOIN guide_runs r ON r.app_id = g.app_id AND r.guide_id = g.id WHERE g.app_id = ?1 ORDER BY g.id`,
   )
     .bind(app, now - 30 * DAY_MS)
-    .all<Omit<AdminGuideRow, "steps"> & { steps: string }>();
-  const guides: AdminGuideRow[] = rows.results.map((r) => ({ ...r, steps: stepCount(r.steps) }));
+    .all<Omit<AdminGuideRow, "steps" | "run"> & { steps: string; effect: RunEffect | null; allowed: number | null }>();
+  const guides: AdminGuideRow[] = rows.results.map(({ effect, allowed, ...r }) => ({
+    ...r,
+    steps: stepCount(r.steps),
+    run: effect === null ? null : effect === "none" ? "none" : allowed === 1 ? "allowed" : "waiting",
+  }));
   const stale = guides.filter((x) => x.status === "approved" && x.verified_version !== current).length;
   return { apps, app, current_version: current, stale, guides };
 }
@@ -326,6 +333,7 @@ export async function adminGuideDetail(env: Env, appId: string, id: string, now:
         shot: shotOf.get(s.page) ?? null,
       };
     }),
+    run: await adminRun(env, appId, id, now),
   };
 }
 

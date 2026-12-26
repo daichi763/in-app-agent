@@ -1,7 +1,8 @@
 import { SELF, env } from "cloudflare:test";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { handleAdmin } from "../src/admin";
 import { PRESETS } from "../src/models";
+import { EXPORT, NOTICE, seedRuns } from "./fixtures";
 
 const TOKEN = "test-admin-token";
 const call = (method: string, body?: unknown, token: string | null = TOKEN) =>
@@ -99,9 +100,9 @@ it("lists an app's guides with their state, and how many stopped when the app's 
   expect(r.current_version).toBe("v2");
   expect(r.stale).toBe(1); // "old": approved, verified on v1
   expect(r.guides).toEqual([
-    { id: "draft", title: "下書きの手順", status: "draft", steps: 2, learned_version: "v1", learned_at: 5, verified_version: null, misses: 0, note: null },
-    { id: "old", title: "古い手順", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v1", misses: 0, note: null },
-    { id: "remind", title: "日報のリマインドを送る", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v2", misses: 2, note: null },
+    { id: "draft", title: "下書きの手順", status: "draft", steps: 2, learned_version: "v1", learned_at: 5, verified_version: null, misses: 0, note: null, run: null },
+    { id: "old", title: "古い手順", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v1", misses: 0, note: null, run: null },
+    { id: "remind", title: "日報のリマインドを送る", status: "approved", steps: 2, learned_version: "v1", learned_at: 5, verified_version: "v2", misses: 2, note: null, run: null },
   ]);
   const first = await (await g("GET", "")).json<any>();
   expect(first.app).toBe("shiftnote"); // the first app when none is named
@@ -362,4 +363,149 @@ it("the account detail also gives the company's own values (null = the service's
   await admin("PATCH", "/v1/admin/accounts/acc-own/one", { allowance: 3000 });
   const r = await admin("GET", "/v1/admin/accounts/acc-own/one");
   expect(r.body.own).toEqual({ allowance: 3000, cap: null, cap_max: null });
+});
+
+// ---------- 代わりに操作 ----------
+
+const runPatch = (id: string, body: unknown, token: string | null = TOKEN) => admin("PATCH", `/v1/admin/runs/shiftnote/${id}`, body, token);
+const sql = (q: string, ...v: unknown[]) => env.DB.prepare(q).bind(...v).run();
+/** The notices and the export with their runs, learned on v2 and waiting for the operator. */
+async function seedWaiting() {
+  await seedGuides();
+  for (const t of ["guides", "guide_runs", "run_log", "feature_requests"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
+  await seedRuns(env.DB, "v2");
+  await sql("UPDATE guide_runs SET allowed = 0");
+}
+
+it("shows what a run does, its conditions and how often the screen did not fit", async () => {
+  await seedWaiting();
+  const now = Date.now();
+  const log = (id: string, outcome: string | null, age: number) =>
+    sql("INSERT INTO run_log (run_id, at, app_id, tenant_id, user_id, guide_id, title, effect, outcome) VALUES (?, ?, 'shiftnote', 't', 'u', 'create_notice', 't', 'change', ?)", id, now - age * 86_400_000, outcome);
+  await log("a", "mismatch", 1);
+  await log("b", "mismatch", 29);
+  await log("c", "mismatch", 31);
+  await log("d", "finished", 1);
+  await sql("UPDATE guide_runs SET reason = '［保存する］を押すと書き込みがありました', warned = 1 WHERE guide_id = 'create_notice'");
+  const r = await (await g("GET", "/shiftnote/create_notice")).json<any>();
+  expect(r.run).toEqual({
+    effect: "change", reason: "［保存する］を押すと書き込みがありました", allowed: false, warned: true, verified_version: "v2", download: false,
+    lines: [
+      { do: "click", label: "お知らせを作る" },
+      { do: "fill", label: "題名の欄", param: "title" },
+      { do: "fill", label: "本文の欄", param: "body" },
+      { do: "click", label: "保存する" },
+    ],
+    params: NOTICE.params,
+    mismatches: 2,
+  });
+  expect((await (await g("GET", "/shiftnote/export_reports")).json<any>()).run).toMatchObject({ effect: "view", download: true, warned: false, params: EXPORT.params, mismatches: 0 });
+  expect((await (await g("GET", "/shiftnote/delete_notice")).json<any>()).run).toBeNull();
+  // The list says where each run stands.
+  await sql("UPDATE guide_runs SET allowed = 1 WHERE guide_id = 'export_reports'");
+  const runs = async () => Object.fromEntries((await (await g("GET", "?app=shiftnote")).json<any>()).guides.map((x: any) => [x.id, x.run]));
+  expect(await runs()).toEqual({ create_notice: "waiting", delete_notice: null, export_reports: "allowed" });
+  await sql("UPDATE guide_runs SET effect = 'none' WHERE guide_id = 'export_reports'");
+  expect((await runs()).export_reports).toBe("none");
+});
+
+it("a run whose row cannot be read does not hide its guide", async () => {
+  await seedWaiting();
+  await sql("UPDATE guide_runs SET steps = '{' WHERE guide_id = 'create_notice'");
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  const r = await (await g("GET", "/shiftnote/create_notice")).json<any>();
+  expect(r).toMatchObject({ id: "create_notice", run: null });
+  expect((await runPatch("create_notice", { allowed: true })).status).toBe(404);
+  err.mockRestore();
+});
+
+it("a run is allowed only for a guide in use that was checked and is not guidance only", async () => {
+  await seedWaiting();
+  const no = (error: string) => ({ status: 400, body: { error } });
+  expect((await runPatch("create_notice", { allowed: true }, null)).status).toBe(401);
+  await sql("UPDATE guides SET status = 'draft' WHERE id = 'create_notice'");
+  expect(await runPatch("create_notice", { allowed: true })).toEqual(no("先に、この手順を［使う］にしてください。"));
+  await sql("UPDATE guides SET status = 'approved' WHERE id = 'create_notice'");
+  await sql("UPDATE guide_runs SET verified_version = NULL WHERE guide_id = 'create_notice'");
+  expect(await runPatch("create_notice", { allowed: true })).toEqual(no("確かめられていない手順は使えません。"));
+  await sql("UPDATE guide_runs SET verified_version = 'v2', effect = 'none' WHERE guide_id = 'create_notice'");
+  expect(await runPatch("create_notice", { allowed: true })).toEqual(no("この手順は案内だけに使えます。"));
+  expect((await env.DB.prepare("SELECT SUM(allowed) AS n FROM guide_runs").first<any>()).n).toBe(0);
+
+  await sql("UPDATE guide_runs SET effect = 'change' WHERE guide_id = 'create_notice'");
+  const ok = await runPatch("create_notice", { allowed: true });
+  expect(ok).toMatchObject({ status: 200, body: { id: "create_notice", run: { allowed: true, effect: "change" } } });
+  expect((await env.DB.prepare("SELECT allowed FROM guide_runs WHERE guide_id = 'export_reports'").first<any>()).allowed).toBe(0); // only this one
+
+  // Taking the permission away always works.
+  await sql("UPDATE guides SET status = 'broken' WHERE id = 'create_notice'");
+  expect(await runPatch("create_notice", { allowed: false })).toMatchObject({ status: 200, body: { run: { allowed: false } } });
+  for (const [app, id] of [["shiftnote", "delete_notice"], ["shiftnote", "nothing"], ["zz_other", "create_notice"]]) {
+    expect((await admin("PATCH", `/v1/admin/runs/${app}/${id}`, { allowed: true })).status, `${app}/${id}`).toBe(404);
+  }
+});
+
+it("a screen that sounds like careful work needs the check mark", async () => {
+  await seedWaiting();
+  await sql("UPDATE guide_runs SET warned = 1 WHERE guide_id = 'export_reports'");
+  const error = "お金・権限・削除にかかわる画面かもしれません。かかわらないことを確かめて、印を付けてください。";
+  for (const body of [{ allowed: true }, { allowed: true, ack: false }]) expect(await runPatch("export_reports", body)).toEqual({ status: 400, body: { error } });
+  expect((await runPatch("export_reports", { allowed: true, ack: true })).body.run.allowed).toBe(true);
+});
+
+it("the words asked for a condition can change, its name cannot", async () => {
+  await seedWaiting();
+  const r = await runPatch("export_reports", { params: [{ name: "dept", ask: " どの部署の分ですか？ ", required: true }] });
+  expect(r.status).toBe(200);
+  expect(r.body.run.params).toEqual([EXPORT.params[0], EXPORT.params[1], { ...EXPORT.params[2], ask: "どの部署の分ですか？", required: true }]);
+  expect(r.body.run.allowed).toBe(false);
+  for (const bad of [
+    { params: [{ name: "salary", ask: "いくらですか？", required: true }] },
+    { params: [{ name: "from", ask: "あ".repeat(61), required: true }] },
+    { params: [{ name: "from", ask: " ", required: true }] },
+    { params: [{ name: "from", ask: "いつから？" }] },
+    { params: [{ name: "from", ask: "いつから？", required: "yes" }] },
+    { params: "from" },
+    { allowed: "yes" },
+    { ack: true },
+    {},
+    null,
+    // Refused as a whole: a wrong condition does not let the permission through.
+    { allowed: true, params: [{ name: "salary", ask: "いくらですか？", required: true }] },
+  ]) {
+    const x = await runPatch("export_reports", bad);
+    expect(x.status, JSON.stringify(bad)).toBe(400);
+    expect(x.body).toHaveProperty("error");
+  }
+  const row = await env.DB.prepare("SELECT allowed, params FROM guide_runs WHERE guide_id = 'export_reports'").first<any>();
+  expect([row.allowed, JSON.parse(row.params)[0]]).toEqual([0, EXPORT.params[0]]);
+});
+
+it("editing a run leaves the guide as it is", async () => {
+  await seedWaiting();
+  const guide = () => env.DB.prepare("SELECT * FROM guides WHERE id = 'export_reports'").first<any>();
+  const before = await guide();
+  await runPatch("export_reports", { allowed: true, params: [{ name: "from", ask: "いつから？", required: false }] });
+  expect(await guide()).toEqual(before);
+});
+
+it("lists and closes requests", async () => {
+  await seedWaiting();
+  const add = (app: string, wish: string, at: number) => sql("INSERT INTO feature_requests (at, app_id, tenant_id, wish, purpose) VALUES (?, ?, 't1', ?, '月末の報告')", at, app, wish);
+  for (let i = 0; i < 101; i++) await add("shiftnote", `要望${i}`, 1000 + i);
+  await add("zz_other", "ほかのアプリの要望", 5000);
+  expect((await admin("GET", "/v1/admin/requests?app=shiftnote", undefined, null)).status).toBe(401);
+  const { body } = await admin("GET", "/v1/admin/requests?app=shiftnote");
+  expect(body.requests).toHaveLength(100);
+  expect(body.requests[0]).toEqual({ id: expect.any(Number), at: 1100, tenant_id: "t1", wish: "要望100", purpose: "月末の報告", done: false });
+  expect(body.requests.some((r: any) => r.wish === "ほかのアプリの要望")).toBe(false);
+
+  const { id } = body.requests[0];
+  expect((await admin("PATCH", `/v1/admin/requests/${id}`, { done: true }, null)).status).toBe(401);
+  expect(await admin("PATCH", `/v1/admin/requests/${id}`, { done: true })).toEqual({ status: 200, body: { id, done: true } });
+  const after = (await admin("GET", "/v1/admin/requests?app=shiftnote")).body.requests;
+  expect(after.filter((r: any) => r.done).map((r: any) => r.id)).toEqual([id]);
+  for (const bad of [{}, { done: 1 }, null]) expect((await admin("PATCH", `/v1/admin/requests/${id}`, bad)).status).toBe(400);
+  expect((await admin("PATCH", "/v1/admin/requests/999999", { done: true })).status).toBe(404);
+  expect((await admin("GET", "/v1/admin/requests")).status).toBe(400);
 });

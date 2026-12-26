@@ -95,10 +95,12 @@
         <select id="guide-app"></select>
       </div>
       <p id="guide-stale" class="hint"></p>
-      <table class="guides">
-        <thead><tr><th>題名</th><th>状態</th><th>手順</th><th>学習した版</th><th>確かめた版</th><th>見つからなかった（30日）</th></tr></thead>
-        <tbody id="guide-list"></tbody>
-      </table>
+      <div class="wide">
+        <table class="guides">
+          <thead><tr><th>題名</th><th>状態</th><th>代わりに操作</th><th>手順</th><th>学習した版</th><th>確かめた版</th><th>見つからなかった（30日）</th></tr></thead>
+          <tbody id="guide-list"></tbody>
+        </table>
+      </div>
       <div id="guide-detail" hidden>
         <h3 id="guide-detail-title"></h3>
         <p id="guide-note" class="note" hidden></p>
@@ -113,6 +115,39 @@
           <button id="guide-off" type="button" class="secondary">使わない</button>
           <button id="guide-save" type="button">保存</button>
         </div>
+        <div id="run" hidden>
+          <h3>代わりに操作</h3>
+          <p class="hint">許すと、利用者が内容を見て承認したときだけ、ミモが利用者の画面でこの順に操作します。</p>
+          <p id="run-effect"></p>
+          <p id="run-reason" class="note" hidden></p>
+          <p id="run-facts" class="hint"></p>
+          <ol id="run-lines"></ol>
+          <div id="run-params-box">
+            <h4>利用者に聞くこと</h4>
+            <div id="run-params"></div>
+            <div class="row"><button id="run-params-save" type="button" class="secondary">聞くことを保存</button></div>
+          </div>
+          <div id="run-warned" class="note" hidden>
+            お金・権限・削除にかかわる画面かもしれません。
+            <label class="check"><input id="run-ack" type="checkbox"> お金・権限・削除にかかわらないことを確かめました</label>
+          </div>
+          <div class="row">
+            <button id="run-allow" type="button">代わりに操作も許す</button>
+            <button id="run-stop" type="button" class="secondary">許すのをやめる</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="requests">
+      <h2>できなかった要望</h2>
+      <p class="hint">ミモにできなかった作業のうち、利用者が［伝える］を押したものです。180日で消えます。</p>
+      <p class="hint" id="requests-app"></p>
+      <div class="wide">
+        <table>
+          <thead><tr><th>日時</th><th>会社</th><th>やりたいこと</th><th>使い道</th><th></th></tr></thead>
+          <tbody id="request-list"></tbody>
+        </table>
       </div>
     </section>
 

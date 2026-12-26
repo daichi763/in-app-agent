@@ -10,6 +10,8 @@ import { getApp } from "./apps";
 import { defaultLearnModel, LEARN_TEXT } from "./learn-run";
 import { getLearnAccount, getShot, kickLearner, learnCredentials, learnSecretName, listRuns, monthLearnCost, queueRun, saveLearnAccount, type LearnAccount } from "./learn-store";
 import { MODELS, PRESETS, modelInfo } from "./models";
+import { listRequests, setRequestDone } from "./requests";
+import { adminRunUpdate, ASK_MAX, type RunPatch } from "./runs";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const enc = new TextEncoder();
@@ -49,6 +51,28 @@ export async function handleAdmin(req: Request, env: Env, now: number, deps: Adm
     }
     const d = await adminGuideDetail(env, app, id, now);
     return d ? json(d) : json({ error: "not_found" }, 404);
+  }
+  const run = url.pathname.match(/^\/v1\/admin\/runs\/([^/]+)\/([^/]+)$/);
+  if (run && req.method === "PATCH") {
+    const [app, id] = [decodeURIComponent(run[1]), decodeURIComponent(run[2])];
+    const patch = parseRunPatch(await req.json().catch(() => null));
+    if ("error" in patch) return json(patch, 400);
+    const r = await adminRunUpdate(env, app, id, patch, now);
+    if (r === "not_found") return json({ error: "not_found" }, 404);
+    if (r !== "ok") return json({ error: RUN_REFUSED[r] }, 400);
+    const d = await adminGuideDetail(env, app, id, now);
+    return d ? json(d) : json({ error: "not_found" }, 404);
+  }
+  if (url.pathname === "/v1/admin/requests" && req.method === "GET") {
+    const app = url.searchParams.get("app");
+    return app ? json({ requests: await listRequests(env, app) }) : json({ error: "アプリを指定してください。" }, 400);
+  }
+  const wish = url.pathname.match(/^\/v1\/admin\/requests\/(\d{1,15})$/);
+  if (wish && req.method === "PATCH") {
+    const body = (await req.json().catch(() => null)) as { done?: unknown } | null;
+    if (typeof body?.done !== "boolean") return json({ error: "done は true か false にしてください。" }, 400);
+    const id = Number(wish[1]);
+    return (await setRequestDone(env, id, body.done)) ? json({ id, done: body.done }) : json({ error: "not_found" }, 404);
   }
   if (url.pathname.startsWith("/v1/admin/learn")) return learnAdmin(req, url, env, now, deps);
   const accounts = await accountsAdmin(req, url, env, now);
@@ -187,6 +211,33 @@ export function parseGuidePatch(b: unknown): GuidePatch | { error: string } {
     out.says = (x.says as string[]).map((s) => s.trim());
   }
   if (!Object.keys(out).length) return { error: "変える項目がありません。" };
+  return out;
+}
+
+const RUN_REFUSED = {
+  not_approved: "先に、この手順を［使う］にしてください。",
+  effect_none: "この手順は案内だけに使えます。",
+  unverified: "確かめられていない手順は使えません。",
+  needs_ack: "お金・権限・削除にかかわる画面かもしれません。かかわらないことを確かめて、印を付けてください。",
+  bad_params: "この手順にない条件が混ざっています。",
+} as const;
+
+/** What the admin may change on a run: allow it or not, and what is asked for a condition. */
+export function parseRunPatch(b: unknown): RunPatch | { error: string } {
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return { error: "本文が読めません。" };
+  const x = b as Record<string, unknown>;
+  const out: RunPatch = {};
+  for (const k of ["allowed", "ack"] as const) {
+    if (x[k] === undefined) continue;
+    if (typeof x[k] !== "boolean") return { error: `${k} は true か false にしてください。` };
+    out[k] = x[k];
+  }
+  if (x.params !== undefined) {
+    const ok = Array.isArray(x.params) && x.params.every((p) => typeof p === "object" && p !== null && typeof p.name === "string" && text(p.ask, ASK_MAX) && typeof p.required === "boolean");
+    if (!ok) return { error: `聞く文は1〜${ASK_MAX}文字、必須かどうかは true か false にしてください。` };
+    out.params = (x.params as { name: string; ask: string; required: boolean }[]).map((p) => ({ name: p.name, ask: p.ask.trim(), required: p.required }));
+  }
+  if (out.allowed === undefined && !out.params) return { error: "変える項目がありません。" };
   return out;
 }
 

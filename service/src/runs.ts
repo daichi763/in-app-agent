@@ -281,3 +281,86 @@ export function toSelfGuide(plan: RunPlan, run: RunDef, m: Manifest): ClientGuid
     });
   return { id: plan.guide_id, title: plan.title, quiet: true, steps };
 }
+
+// ---------- the admin screen ----------
+
+export const ASK_MAX = 60;
+
+export type AdminRun = {
+  effect: RunEffect;
+  /** What learning saw, in words. */
+  reason: string | null;
+  allowed: boolean;
+  /** Allowing it takes one more check mark (its screen sounds like money, permissions or deleting). */
+  warned: boolean;
+  verified_version: string | null;
+  download: boolean;
+  /** label: the button's own words, a field's place, or the page it only opens. */
+  lines: { do: RunStep["do"]; label: string; param?: string }[];
+  params: GuideParam[];
+  /** How often in 30 days the screen was not what the run expected. */
+  mismatches: number;
+};
+export type RunPatch = { allowed?: boolean; ack?: boolean; params?: { name: string; ask: string; required: boolean }[] };
+
+/** The run beside a guide; null when there is none (or its row cannot be read). */
+export async function adminRun(env: Env, appId: string, guideId: string, now: number): Promise<AdminRun | null> {
+  const r = await env.DB.prepare(
+    `SELECT r.*, (SELECT COUNT(*) FROM run_log l WHERE l.app_id = r.app_id AND l.guide_id = r.guide_id AND l.outcome = 'mismatch' AND l.at >= ?3) AS mismatches
+     FROM guide_runs r WHERE r.app_id = ?1 AND r.guide_id = ?2`,
+  )
+    .bind(appId, guideId, now - 30 * 86_400_000)
+    .first<RunRow & { reason: string | null; allowed: number; warned: number; mismatches: number }>();
+  if (!r) return null;
+  let run: RunDef;
+  try {
+    run = rowToRun(r);
+  } catch (e) {
+    console.error(`[mimo] run ${guideId}: unreadable row (${(e as Error).message})`);
+    return null;
+  }
+  return {
+    effect: run.effect,
+    reason: r.reason,
+    allowed: r.allowed === 1,
+    warned: r.warned === 1,
+    verified_version: r.verified_version ?? null,
+    download: run.download,
+    lines: run.steps.map((s) => {
+      const t = run.targets.find((x) => x.id === s.target);
+      const label = !t ? s.page : s.do === "click" ? (t.locator.name ?? t.label) : t.label;
+      return s.param === undefined ? { do: s.do, label } : { do: s.do, label, param: s.param };
+    }),
+    params: run.params,
+    mismatches: r.mismatches,
+  };
+}
+
+/** Allows a run or takes the permission back, and changes what is asked for a condition. Its steps change only by learning. */
+export async function adminRunUpdate(
+  env: Env,
+  appId: string,
+  guideId: string,
+  patch: RunPatch,
+  now: number,
+): Promise<"ok" | "not_found" | "not_approved" | "effect_none" | "unverified" | "needs_ack" | "bad_params"> {
+  const run = await adminRun(env, appId, guideId, now);
+  if (!run) return "not_found";
+  if (patch.params?.some((x) => !run.params.some((p) => p.name === x.name))) return "bad_params";
+  if (patch.allowed) {
+    if (run.effect === "none") return "effect_none";
+    if (!run.verified_version) return "unverified";
+    const g = await env.DB.prepare("SELECT status FROM guides WHERE app_id = ? AND id = ?").bind(appId, guideId).first<{ status: string }>();
+    if (g?.status !== "approved") return "not_approved";
+    if (run.warned && !patch.ack) return "needs_ack";
+  }
+  const sets: string[] = ["updated_at = ?"];
+  const binds: unknown[] = [now];
+  if (patch.allowed !== undefined) sets.push("allowed = ?"), binds.push(patch.allowed ? 1 : 0);
+  if (patch.params) {
+    const words = new Map(patch.params.map((x) => [x.name, { ask: x.ask, required: x.required }]));
+    sets.push("params = ?"), binds.push(JSON.stringify(run.params.map((p) => ({ ...p, ...words.get(p.name) }))));
+  }
+  await env.DB.prepare(`UPDATE guide_runs SET ${sets.join(", ")} WHERE app_id = ? AND guide_id = ?`).bind(...binds, appId, guideId).run();
+  return "ok";
+}

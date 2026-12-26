@@ -34,3 +34,21 @@ export async function saveRequest(env: Env, p: Passport, w: Wish, now: number): 
 export async function purgeRequests(env: Env, now: number): Promise<void> {
   await env.DB.prepare("DELETE FROM feature_requests WHERE at < ?").bind(now - KEEP_MS).run();
 }
+
+// ---------- the admin screen ----------
+
+export type AdminRequest = { id: number; at: number; tenant_id: string; wish: string; purpose: string; done: boolean };
+
+/** One app's wishes, newest first. */
+export async function listRequests(env: Env, appId: string): Promise<AdminRequest[]> {
+  const rows = await env.DB.prepare("SELECT id, at, tenant_id, wish, purpose, done FROM feature_requests WHERE app_id = ? ORDER BY at DESC, id DESC LIMIT 100")
+    .bind(appId)
+    .all<Omit<AdminRequest, "done"> & { done: number }>();
+  return rows.results.map((r) => ({ ...r, done: r.done === 1 }));
+}
+
+/** False when there is no such wish. */
+export async function setRequestDone(env: Env, id: number, done: boolean): Promise<boolean> {
+  const r = await env.DB.prepare("UPDATE feature_requests SET done = ? WHERE id = ?").bind(done ? 1 : 0, id).run();
+  return r.meta.changes === 1;
+}

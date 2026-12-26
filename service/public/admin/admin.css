@@ -27,7 +27,9 @@ th, td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line
 #message.ok { color: var(--ok); }
 h3 { font-size: 15px; margin: 20px 0 8px; }
 select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
-.guides td:nth-child(n+3), .guides th:nth-child(n+3) { text-align: right; }
+.guides { font-size: 13px; }
+.guides td:nth-child(n+4), .guides th:nth-child(n+4) { text-align: right; }
+.guides td:nth-child(5), .guides td:nth-child(6), .guides th:nth-child(3), .guides th:nth-child(4) { white-space: nowrap; }
 .guides button.link { background: none; color: var(--accent); padding: 0; font-weight: 600; text-align: left; }
 .status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #eef0f4; color: var(--muted); white-space: nowrap; }
 .status.approved { color: var(--ok); background: #e7f5ee; }
@@ -67,3 +69,18 @@ select#guide-app { padding: 6px 8px; font: inherit; border: 1px solid var(--line
 .status.stopped_cap, .status.stopped_no_credits { color: #b42318; background: #fdeceb; }
 #account-detail { border-top: 1px solid var(--line); margin-top: 16px; }
 h4 { font-size: 14px; margin: 18px 0 6px; }
+#run { border-top: 1px solid var(--line); margin-top: 18px; }
+#run-effect { margin: 8px 0 0; font-weight: 600; }
+#run-lines { padding-left: 20px; margin: 10px 0; }
+#guide-detail .param { margin-top: 8px; }
+#guide-detail .param input[type="text"] { font-weight: 400; font-size: 15px; }
+#run-warned { margin-top: 14px; }
+#guide-detail label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-weight: 500; }
+#requests table { margin-top: 10px; font-size: 13px; }
+#requests td { overflow-wrap: anywhere; }
+#requests th:nth-child(2) { min-width: 5em; }
+#requests th:nth-child(4) { min-width: 8em; }
+#requests td:first-child, #requests td:last-child { white-space: nowrap; }
+#requests button { padding: 4px 10px; font-size: 12px; }
+#requests button.link { background: none; color: var(--muted); padding: 0; }
+#requests tr.done td { color: var(--muted); }

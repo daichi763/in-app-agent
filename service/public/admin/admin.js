@@ -1,4 +1,4 @@
-// ミモの管理画面。サービスの /v1/admin/ai・/v1/admin/learn・/v1/admin/guides を、管理用のトークンで読み書きする。
+// ミモの管理画面。サービスの /v1/admin/* を、管理用のトークンで読み書きする。
 (() => {
   const $ = (s) => document.querySelector(s);
   const TOKEN_KEY = "mimo-admin-token";
@@ -73,6 +73,7 @@
 
   // ---------- 画面の案内 ----------
   const STATUS = { draft: "下書き", approved: "使用中", broken: "要確認", disabled: "使わない" };
+  const RUN = { allowed: { text: "許可済み", cls: "status approved" }, waiting: { text: "許可待ち", cls: "status stale" }, none: { text: "案内だけ", cls: "status" } };
   let guides = null; // 一覧（アプリ・版・手順）
   let detail = null; // 開いている手順
 
@@ -120,7 +121,8 @@
         first.append(open);
         const st = statusOf(g);
         const learned = g.learned_version ? `${g.learned_version}${g.learned_at ? `（${new Date(g.learned_at).toLocaleDateString("ja-JP")}）` : ""}` : "—";
-        tr.append(first, cell(st.text, st.cls), cell(`${g.steps}`), cell(learned), cell(g.verified_version || "—"), cell(`${g.misses} 回`));
+        const run = RUN[g.run] || { text: "—" };
+        tr.append(first, cell(st.text, st.cls), cell(run.text, run.cls), cell(`${g.steps}`), cell(learned), cell(g.verified_version || "—"), cell(`${g.misses} 回`));
         return tr;
       }),
     );
@@ -158,7 +160,143 @@
     );
     $("#guide-use").disabled = detail.status === "approved";
     $("#guide-off").disabled = detail.status === "disabled";
+    renderRun();
     $("#guide-detail").hidden = false;
+  }
+
+  // ---------- 代わりに操作 ----------
+  const PARAM_KIND = { text: "文字", date: "日付", month: "月", choice: "選択", bool: "はい・いいえ" };
+
+  /** 学習で見たことを文にする。区分はここでは変えられない。 */
+  function effectText(run) {
+    const last = run.lines[run.lines.length - 1];
+    const press = last && last.do === "click" ? `: ［${last.label}］` : "";
+    if (run.effect === "view") return "データは変わりません";
+    if (run.effect === "change") return `最後に変わります${press}`;
+    if (run.effect === "unknown") return `変わることがあります${press}`;
+    return `案内だけ${run.reason ? `（${run.reason}）` : ""}`;
+  }
+  function lineText(l, run) {
+    const p = run.params.find((x) => x.name === l.param);
+    const what = p ? `「${p.label}」` : "決まった値";
+    if (l.do === "open") return `${l.label} の画面を開く`;
+    if (l.do === "click") return `［${l.label}］を押す`;
+    if (l.do === "fill") return `${l.label}に${what}を入れる`;
+    if (l.do === "select") return `${l.label}で${what}を選ぶ`;
+    if (l.do === "check") return `${l.label}の印を${what}のとおりにする`;
+    return `${l.label}は、利用者が自分で操作する`;
+  }
+  function paramRow(p) {
+    const row = document.createElement("div");
+    row.className = "param";
+    row.dataset.name = p.name;
+    const ask = document.createElement("label");
+    ask.textContent = `${p.label}（${PARAM_KIND[p.kind] || p.kind}${p.choices ? `: ${p.choices.join("・")}` : ""}）の聞き方`;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 60;
+    input.value = p.ask;
+    ask.append(input);
+    const must = document.createElement("label");
+    must.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = p.required;
+    must.append(box, " 必ず聞く");
+    row.append(ask, must);
+    return row;
+  }
+  function renderRun() {
+    const run = detail.run;
+    $("#run").hidden = !run;
+    if (!run) return;
+    $("#run-effect").textContent = effectText(run);
+    const reason = run.effect === "none" ? "" : run.reason || "";
+    $("#run-reason").textContent = reason;
+    $("#run-reason").hidden = !reason;
+    const stopped = run.allowed && run.verified_version !== guides.current_version ? "（版が変わったため停止中）" : "";
+    $("#run-facts").textContent = [
+      `許可: ${run.allowed ? `しています${stopped}` : "していません"}`,
+      `確かめた版: ${run.verified_version || "—"}`,
+      ...(run.download ? ["終わりにダウンロードがあります"] : []),
+      `画面が違って止まった（30日）: ${run.mismatches} 回`,
+    ].join("　");
+    $("#run-lines").replaceChildren(
+      ...run.lines.map((l) => {
+        const li = document.createElement("li");
+        li.textContent = lineText(l, run);
+        return li;
+      }),
+    );
+    $("#run-params").replaceChildren(...run.params.map(paramRow));
+    $("#run-params-box").hidden = !run.params.length;
+    $("#run-ack").checked = false;
+    $("#run-warned").hidden = !run.warned || run.allowed || run.effect === "none";
+    $("#run-allow").hidden = run.allowed;
+    $("#run-allow").disabled = run.effect === "none";
+    $("#run-stop").hidden = !run.allowed;
+  }
+  async function patchRun(body, done) {
+    const buttons = ["#run-allow", "#run-stop", "#run-params-save"].map((s) => $(s));
+    for (const b of buttons) b.disabled = true;
+    try {
+      detail = { ...detail, run: (await api("PATCH", body, guidePath("runs"))).run };
+      await loadGuides(guides.app);
+      renderRun();
+      say(done, "ok");
+    } catch (e) {
+      say(e.message, "error");
+    } finally {
+      for (const b of buttons) b.disabled = false;
+      $("#run-allow").disabled = detail?.run?.effect === "none";
+    }
+  }
+  const paramsOnScreen = () =>
+    [...document.querySelectorAll("#run-params .param")].map((row) => ({
+      name: row.dataset.name,
+      ask: row.querySelector('input[type="text"]').value,
+      required: row.querySelector('input[type="checkbox"]').checked,
+    }));
+  // 許すのは、いま画面に出ている内容（直した聞き方も一緒に保存する）。
+  $("#run-allow").addEventListener("click", () =>
+    patchRun({ allowed: true, ack: $("#run-ack").checked, params: paramsOnScreen() }, "代わりに操作することを許しました。利用者が承認したときだけ動きます。"),
+  );
+  $("#run-stop").addEventListener("click", () => patchRun({ allowed: false }, "代わりに操作するのをやめました。案内はそのまま使えます。"));
+  $("#run-params-save").addEventListener("click", () => patchRun({ params: paramsOnScreen() }, "聞くことを保存しました。"));
+
+  // ---------- できなかった要望 ----------
+  async function loadRequests() {
+    if (!guides || !guides.app) return;
+    const { requests } = await api("GET", undefined, `/v1/admin/requests?app=${encodeURIComponent(guides.app)}`);
+    $("#requests-app").textContent = `アプリ: ${guides.app}（上の「画面の案内」で選んだアプリ）`;
+    $("#request-list").replaceChildren(
+      ...(requests.length ? requests : [null]).map((r) => {
+        const tr = document.createElement("tr");
+        if (!r) {
+          tr.append(cell("要望はまだありません"));
+          return tr;
+        }
+        const last = document.createElement("td");
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = r.done ? "link" : "secondary";
+        b.textContent = r.done ? "対応済み（戻す）" : "対応済みにする";
+        b.addEventListener("click", async () => {
+          b.disabled = true;
+          try {
+            await api("PATCH", { done: !r.done }, `/v1/admin/requests/${r.id}`);
+            await loadRequests();
+          } catch (e) {
+            b.disabled = false;
+            say(e.message, "error");
+          }
+        });
+        last.append(b);
+        if (r.done) tr.className = "done";
+        tr.append(cell(new Date(r.at).toLocaleString("ja-JP")), cell(r.tenant_id), cell(r.wish), cell(r.purpose), last);
+        return tr;
+      }),
+    );
   }
 
   // 学習のときの画面写真に、その段の場所の枠を重ねる。写真はトークン付きで読む。
@@ -198,7 +336,7 @@
     return fig;
   }
 
-  const guidePath = () => `/v1/admin/guides/${encodeURIComponent(guides.app)}/${encodeURIComponent(detail.id)}`;
+  const guidePath = (what = "guides") => `/v1/admin/${what}/${encodeURIComponent(guides.app)}/${encodeURIComponent(detail.id)}`;
 
   async function openGuide(id) {
     detail = await api("GET", undefined, `/v1/admin/guides/${encodeURIComponent(guides.app)}/${encodeURIComponent(id)}`);
@@ -222,7 +360,7 @@
   $("#guide-app").addEventListener("change", () => {
     closeGuide();
     loadGuides($("#guide-app").value)
-      .then(() => loadLearn())
+      .then(() => Promise.all([loadLearn(), loadRequests()]))
       .catch((e) => say(e.message, "error"));
   });
 
@@ -495,6 +633,7 @@
       render();
       await loadGuides(guides?.app);
       await loadLearn();
+      await loadRequests();
       await loadAccounts();
     } catch (e) {
       sessionStorage.removeItem(TOKEN_KEY);
