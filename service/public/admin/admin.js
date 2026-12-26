@@ -365,7 +365,7 @@
   });
 
   // ---------- 使い方の学習 ----------
-  const STAGE = { scan: "画面を見ています", draft: "下書きを作っています", check: "画面で確かめています", save: "保存しています" };
+  const STAGE = { scan: "画面を見ています", explore: "押すと出る場所を見ています", draft: "下書きを作っています", check: "画面で確かめています", save: "保存しています" };
   const TRIGGER = { manual: "手動", version: "版の変化" };
   let learn = null;
   let poll = null;
@@ -385,6 +385,10 @@
     if (s.broken) parts.push(`要確認 ${s.broken}`);
     if (s.drafts) parts.push(`下書き ${s.drafts}`);
     if (s.unverified) parts.push(`確かめられなかった下書き ${s.unverified}`);
+    if (s.runs) parts.push(`代わりに操作できる手順 ${s.runs}`);
+    if (s.runs_none) parts.push(`案内だけの手順 ${s.runs_none}`);
+    if (s.runs_lost) parts.push(`許可が外れた手順 ${s.runs_lost}`);
+    if (s.runs_skipped) parts.push("書き込みを止められなかったため、代わりに操作は確かめていません");
     return `完了${parts.length ? `（${parts.join("・")}）` : ""}`;
   }
 

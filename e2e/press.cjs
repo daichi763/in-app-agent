@@ -70,6 +70,8 @@ const PAGES = {
     `${WAYS}${MORE_WAYS}
      for (const [t, e] of [[window, "pagehide"], [window, "unload"], [window, "beforeunload"], [document, "visibilitychange"]]) t.addEventListener(e, () => ways(e));`,
   ),
+  // 画面の中の守りが外れた画面
+  "/unguarded": html(button("送る", 'socket.send("x"); post("/api/plain"); navigator.sendBeacon("/api/plainbeacon")'), `self.__mimoLocked = false; const socket = new WebSocket("${SOCKET}/ws-plain");`),
   "/saver": html("", `post("/api/all-saver", {}, { keepalive: true }); window.close();`),
   // 押すと何が出るか
   "/press": html(
@@ -85,6 +87,7 @@ const PAGES = {
      ${button(LONG_NAME, 'show("<button>長い名前のもの</button>")')}
      <table><tr><th>名前</th><th>操作</th></tr><tr><td>あ</td><td>${button("選ぶ", 'show("<button>1行目のもの</button>")')}</td></tr><tr><td>い</td><td>${button("選ぶ", 'show("<button>2行目のもの</button>")')}</td></tr></table>`,
   ),
+  "/far": html(`<div style="height:3000px"></div>${button("下のほう", 'show("<button>出た</button>"); fetch("/api/far")')}`),
   "/hidden": html(`<div class="bg"></div>${button("下にある", 'show("<button>出た</button>")')}`),
   // 書き出し
   "/export": html(
@@ -125,6 +128,8 @@ const PAGES = {
   "/refused": html(`<label>題名<input id="t"></label>${button("保存する", '$("#t").setAttribute("aria-invalid", "true")')}`),
   "/again": html(button("進める", 'show(`<div class="bg"><div class="box">本当に進めますか<button>はい</button></div></div>`)')),
   "/over": html(button("進める", 'show(`<div style="position:absolute;left:0;top:0;width:300px;height:90px;background:#eee">お待ちください</div>`)')),
+  "/replaced": html(button("進める", 'this.remove(); show(`<div class="bg"><div class="box">本当に進めますか<button>はい</button></div></div>`)')),
+  "/panel": html(button("条件", 'show(`<div style="position:absolute;left:0;top:0;width:300px;height:90px;background:#eee"><label>題名<input oninput="find()"></label></div>`)'), `function find() { fetch("/api/find"); }`),
   // 自動の通信
   "/poll": html(button("検索", "fetch(`/api/search?q=1`)"), `setInterval(() => { fetch("/api/new?at=" + Date.now()); post("/api/beat", { at: 1 }); }, 700);`),
   "/quiet": html(button("更新", "fetch(`/api/new?by=hand`)"), `setInterval(() => fetch("/api/new?at=" + Date.now()), 700);`),
@@ -132,10 +137,10 @@ const PAGES = {
   "/opens": html(`${button("次の画面", 'location.href = "/seen"')}`),
   "/seen": html(`${button("検索", "fetch(`/api/search?q=2`)")}`, `post("/api/seen");`),
   // 移る
-  "/move": html(`<a href="/moved">次へ</a>${button("あとで移る", 'setTimeout(() => (location.href = "/moved"), 2500)')}${button("よそへ", `location.href = "${ELSEWHERE}/home"`)}${button("残して移る", 'window.left = 1; location.href = "/moved"')}${button("残してよそへ", `window.left = 1; location.href = "${ELSEWHERE}/home"`)}`, `addEventListener("pagehide", () => { if (window.left) post("/api/left", {}, { keepalive: true }); });`),
+  "/move": html(`<a href="/moved">次へ</a>${button("あとで移る", 'setTimeout(() => (location.href = "/moved?by=app"), 2500)')}${button("よそへ", `location.href = "${ELSEWHERE}/home"`)}${button("残して移る", 'window.left = 1; location.href = "/moved"')}${button("残してよそへ", `window.left = 1; location.href = "${ELSEWHERE}/home"`)}`, `addEventListener("pagehide", () => { if (window.left) post("/api/left", {}, { keepalive: true }); });`),
   "/guard": html(`<label>題名<input></label>`, `addEventListener("beforeunload", (e) => e.preventDefault());`),
   "/server": html(`${button("保存", `post("${ELSEWHERE}/api/save")`)}${button("探す", `fetch("${ELSEWHERE}/api/list").catch(() => {})`)}`),
-  "/moved": html(`<label>名前<input id="n"></label>${button("探す", "fetch(`/api/find?n=` + $(`#n`).value)")}`),
+  "/moved": html(`<label>名前<input id="n"></label>${button("探す", "fetch(`/api/find?n=` + $(`#n`).value + location.search.replace(`?`, `&`))")}`),
   "/": html(`<div id="v"></div>`, `const draw = () => ($("#v").innerHTML = location.hash === "#new" ? '<label>題名<input></label><button onclick="fetch(&quot;/api/preview&quot;)">見てみる</button>' : '<button onclick="location.hash=&quot;new&quot;">作る</button>'); addEventListener("hashchange", draw); draw();`),
   "/form": html(`<form method="post" action="/api/form"><label>題名<input name="title"></label><button>登録</button></form>`),
   "/ws": html("", `const s = new WebSocket("${SOCKET}/ws"); s.onmessage = (e) => show('<button onclick="s.send(1)">' + e.data + "</button>");`),
@@ -143,7 +148,9 @@ const PAGES = {
   "/resets": html(`<label>題名<input id="t"></label>${button("探す", "fetch(`/api/find`)")}`, `$("#t").addEventListener("input", (e) => (e.target.value = ""));`),
   "/two": html(`${button("探す")}${button("探す")}`),
   "/under": html(`<div class="bg"></div>${button("探す")}`),
-  "/late": html("", `setTimeout(() => show('<button disabled onclick="fetch(&quot;/api/find&quot;)">探す</button>'), 2500); setTimeout(() => ($("button").disabled = false), 4500);`),
+  // 押してから 4.5 秒で出て、7 秒で押せるようになる（押したあとに待つ 2 秒より遅い）
+  "/late": html(button("出す", "late()"), `function late() { setTimeout(() => show('<button id="f" disabled onclick="fetch(&quot;/api/find&quot;)">探す</button>'), 4500); setTimeout(() => ($("#f").disabled = false), 7000); }`),
+  "/closed": html(button("探す"), `location.replace("/home");`),
   "/clears": html(`<label>題名<input id="t"></label>${button("見直す", '$("#t").value = ""')}${button("消す", '$("#t").remove()')}${button("探す", "fetch(`/api/find`)")}`),
   "/short": html(`<label>略号<input id="t" maxlength="2"></label><label>時間<input id="h" inputmode="numeric"></label>${button("探す", "fetch(`/api/find?t=` + encodeURIComponent($(`#t`).value) + `&h=` + $(`#h`).value)")}`),
   // 利用者の段
@@ -351,6 +358,9 @@ async function main() {
       same(await page.evaluate(() => ["serviceWorker" in navigator, "SharedWorker" in window, /native code/.test(String(fetch)), /native code/.test(String(WebSocket))]), [true, true, true, true], "窓のもの");
       await me.port.close();
     }],
+    ["S5 画面の中の守りが外れていても、通信のところで止めて数える", async () => {
+      same(await one("/unguarded", click("送る")), seen({ writes: 3 }), "3つの送り方");
+    }],
     // ---- P: 1つ押して、出たものを見る ----
     ["P1 押すと出た場所だけを返し、写真を撮る。小窓に役割の印がなくてもよい", async () => {
       const brought = (r) => r && [r.items.map((x) => `${x.role} ${x.name}${x.long ? "（長い）" : ""}`), r.moved, !!r.jpeg];
@@ -373,6 +383,7 @@ async function main() {
           [press(["詳しく"], ["ハッシュ"]).then((x) => x.map(brought)), [[[], true, false], [[], true, false]], "移ったとき"],
           [press(["確かめる"], ["何も出ない"], ["別の窓"]).then((x) => x.map(brought)), [[[], false, false], [[], false, false], [[], false, false]], "何も出ないとき"],
           [press(["使えない"], ["ないボタン"], ["下にある", "", "/hidden"]), [null, null, null], "押せないとき"],
+          [press(["下のほう", "", "/far"]).then((x) => x.map(brought)), [[["button 出た"], false, true]], "はじめは見えない所にあるもの"],
         ),
       ]);
       same([one, late, again].map(brought), [made, [["button 遅れて出た"], false, true], made], "［作る］［遅い］と、もう一度［作る］");
@@ -400,6 +411,7 @@ async function main() {
         [one("/attach", link("別の窓で CSV")), seen({ download: true, popup: true }), "別の窓でダウンロード"],
         [one("/attach", click("窓を開く")), seen({ popup: true }), "窓"],
         [one("/worker", click("作って落とす")), seen({ download: true }), "ワーカー"],
+        [replay("/attach", [click("窓を開く")]).then((t) => t.at), [`${APP}/attach`], "残っている窓"],
       );
     }],
     ["T3 小窓に入れて保存する: 最後の段の書き込み・小窓の見出し・長い欄・途中で見えた場所", async () => {
@@ -423,6 +435,7 @@ async function main() {
         [one("/refused", click("保存する")), seen({ invalid: true }), "アプリが断った"],
         [one("/again", click("進める")), seen({ covered: true }), "新しい小窓"],
         [one("/over", click("進める")), seen({ covered: true }), "かぶさったもの"],
+        [one("/replaced", click("進める")), seen({ covered: true }), "押したものが消えて、役割の印のない小窓が出る"],
       );
     }],
     ["T7 自動の通信と見分ける: 同じ形は数えず、項目名が違えば数える", async () => {
@@ -446,7 +459,7 @@ async function main() {
       const found = ["/api/find?n=テスト"];
       await each(
         [replay("/move", [step("click", "link", "次へ"), ...find]).then(moves), [undefined, [seen({ moved: true }), seen(), seen({ reads: 1 })], found], "リンク"],
-        [replay("/move", [click("あとで移る"), ...find]).then(late), [undefined, 3, found], "あとで移る"],
+        [replay("/move", [click("あとで移る"), ...find]).then(late), [undefined, 3, ["/api/find?n=テスト&by=app"]], "あとで移る（アプリが移るのを待つ）"],
         [replay("/home", [{ do: "open", target: null }, ...find]).then(moves), [undefined, [seen(), seen(), seen({ reads: 1 })], found], "ミモが開く"],
         [replay("/guard", [fill("題名"), ...find]).then(moves), [undefined, [seen(), seen(), seen({ reads: 1 })], found], "「このページを離れますか」と聞く画面から、ミモが開く"],
         [replay("#new", [click("作る", { path: "#list" }), fill("題名"), click("見てみる")]).then(moves), [undefined, [seen({ moved: true }), seen(), seen({ reads: 1 })], ["/api/preview"]], "# だけが変わる"],
@@ -474,18 +487,23 @@ async function main() {
         [why("/export", step("select", "combobox", "形式", { param: "f", value: "ない候補" }), click("書き出す")), no(0, "値を入れられませんでした"), "ない候補"],
         [why("/two", find), no(0, "場所が1つに絞れません"), "2つある"],
         [why("/moved", click("探す（下書き）")), no(0, "場所が見つかりません"), "ない"],
+        [why("/moved", click("探")), no(0, "場所が見つかりません"), "名前の一部だけが同じ"],
+        [why("/closed", find), no(0, "画面を開けませんでした"), "開くと、よその画面に移される"],
         [why("/under", find), no(0, "押せる状態になりませんでした"), "隠れたまま"],
         [why("/clears", fill("題名"), click("見直す"), find), no(2, "入れた値が残りませんでした"), "あとで消えた値"],
         [why("/clears", fill("題名"), click("消す"), find), no(2, "入れた欄が見えなくなりました"), "あとで消えた欄"],
-        [why("/late", find), undefined, "遅れて出て、遅れて押せるようになる"],
+        [why("/late", click("出す"), find), undefined, "遅れて出て、遅れて押せるようになる"],
+        [why("/far", click("下のほう")), undefined, "はじめは見えない所にある"],
       );
     }],
     ["T13 利用者の段: 行の最初の1つを押し、欄には試しの値、連絡先の欄には何も入れない", async () => {
       const user = (role, name, value, kind = "one") => ({ do: "user", target: { ...place("p", role, name), kind }, ...(value !== undefined && { value }) });
       const t = await replay("/user", [user("button", "選ぶ", undefined, "scope"), user("textbox", "題名", "テスト"), user("date", "月", TODAY), user("textbox", "電話", "テスト"), user("checkbox", "同意", true), user("combobox", "区分"), click("探す")]);
       same([t.failed, t.server], [undefined, ["/api/find?row=1&t=テスト&m=2026-12&tel=&c=true&k=い"]], "入れた値");
-      const last = await replay("/confirm", [user("button", "送る")]);
-      same(last.steps, [seen({ asked: true })], "最後の段も利用者");
+      await each(
+        [replay("/confirm", [user("button", "送る")]).then((x) => x.steps), [seen({ asked: true })], "最後の段も利用者"],
+        [replay("/panel", [click("条件"), user("textbox", "題名", "テスト")]).then((x) => x.steps), [seen({ covered: true }), seen({ reads: 1 })], "入れる段は、前に押した所にかぶさったものを見ない"],
+      );
     }],
     ["T14 短い欄・数字の欄にも入る値にする", async () => {
       same((await replay("/short", [fill("略号"), fill("時間"), click("探す")])).server, ["/api/find?t=テス&h=1"], "入れた値");

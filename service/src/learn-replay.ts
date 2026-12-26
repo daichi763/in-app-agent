@@ -39,7 +39,7 @@ export function pressing(page: Page, trap: WriteTrap, base: string, open: (path:
   const ask = async <T>(call: string, tries = 1): Promise<T> => {
     for (;;) {
       try {
-        return (await page.evaluate(`${inPageText(replayPage, "{ locateTarget, pressable, isPrivateField, hasValue, putValue }", parts)}.${call}`)) as T;
+        return (await page.evaluate(`${inPageText(replayPage, "{ locateTarget, pressable, hasValue, putValue }", parts)}.${call}`)) as T;
       } catch (e) {
         if (--tries <= 0) throw e; // the page may be changing right now
         await sleep(500);

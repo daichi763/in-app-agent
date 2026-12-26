@@ -3,8 +3,8 @@
 // （mimo.v1.js の <mimo-locate> と <mimo-act>）を受け取って使う。
 // 画面から持ち出すのは、数・はい/いいえ・小窓の見出しだけ。
 
-/** @param {any} parts locateTarget, pressable, isPrivateField, hasValue, putValue */
-export function replayPage({ locateTarget, pressable, isPrivateField, hasValue, putValue }) {
+/** @param {any} parts locateTarget, pressable, hasValue, putValue */
+export function replayPage({ locateTarget, pressable, hasValue, putValue }) {
   const DIALOG = "[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]";
   const squash = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
   // base: 画面を開いたときからあった小窓と層。null は、押して移った先で、開いたときの様子が分からない。
@@ -86,7 +86,6 @@ export function replayPage({ locateTarget, pressable, isPrivateField, hasValue, 
       }
       state.pressed = null;
       state.invalid = false;
-      if (user && isPrivateField(el)) return out;
       const v = trial(el, kind, value, user);
       return { ...out, how: kind, value: v, put: v !== undefined && putValue(el, kind, v) };
     },

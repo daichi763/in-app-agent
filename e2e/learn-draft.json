@@ -1,16 +1,86 @@
 {
   "targets": [
     { "id": "learned.reports.remind", "page": "reports", "label": "リマインドボタン", "description": "日報が未提出の人の行にあるボタン", "kind": "scope", "locator": { "role": "button", "name": "リマインド", "near": "操作" } },
-    { "id": "learned.employees.ghost", "page": "employees", "label": "ないボタン", "description": "画面にないボタン", "kind": "one", "locator": { "role": "button", "name": "ないボタン" } }
+    { "id": "learned.employees.ghost", "page": "employees", "label": "ないボタン", "description": "画面にないボタン", "kind": "one", "locator": { "role": "button", "name": "ないボタン" } },
+    { "id": "learned.reports.from", "page": "reports", "label": "期間のはじめの欄", "description": "", "kind": "one", "locator": { "role": "date", "name": "期間のはじめ" } },
+    { "id": "learned.reports.to", "page": "reports", "label": "期間のおわりの欄", "description": "", "kind": "one", "locator": { "role": "date", "name": "期間のおわり" } },
+    { "id": "learned.reports.dept", "page": "reports", "label": "部署の欄", "description": "", "kind": "one", "locator": { "role": "combobox", "name": "部署" } },
+    { "id": "learned.reports.csv", "page": "reports", "label": "CSV を書き出すボタン", "description": "", "kind": "one", "locator": { "role": "button", "name": "CSV を書き出す" } },
+    { "id": "learned.notices.create", "page": "notices", "label": "お知らせを作るボタン", "description": "", "kind": "one", "locator": { "role": "button", "name": "お知らせを作る" } },
+    { "id": "learned.notices.title", "page": "notices", "label": "題名の欄", "description": "", "kind": "one", "locator": { "role": "textbox", "name": "題名" } },
+    { "id": "learned.notices.body", "page": "notices", "label": "本文の欄", "description": "", "kind": "one", "locator": { "role": "textbox", "name": "本文" } },
+    { "id": "learned.notices.save", "page": "notices", "label": "保存するボタン", "description": "", "kind": "one", "locator": { "role": "button", "name": "保存する" } },
+    { "id": "learned.notices.delete", "page": "notices", "label": "削除ボタン", "description": "", "kind": "scope", "locator": { "role": "button", "name": "削除", "near": "操作" } }
   ],
   "guides": [
     {
       "id": "learned_remind", "title": "（学習）日報のリマインドを送る", "phrases": ["学習した催促のしかた"], "related_action": "send_report_reminders",
-      "steps": [{ "page": "reports", "target": "learned.reports.remind", "say": "未提出の人の行の［リマインド］を押します", "advance": "click" }]
+      "steps": [
+        { "page": "reports", "target": "learned.reports.remind", "say": "未提出の人の行の［リマインド］を押します", "advance": "click" }
+      ]
     },
     {
       "id": "learned_ghost", "title": "（学習）ない場所", "phrases": ["学習したない場所"], "related_action": null,
-      "steps": [{ "page": "employees", "target": "learned.employees.ghost", "say": "ここを押します", "advance": "click" }]
+      "steps": [
+        { "page": "employees", "target": "learned.employees.ghost", "say": "ここを押します", "advance": "click" }
+      ]
+    },
+    {
+      "id": "learned_export", "title": "（学習）日報を CSV で書き出す", "phrases": ["学習した書き出しのしかた"], "related_action": null,
+      "steps": [
+        { "page": "reports", "target": "learned.reports.csv", "say": "［CSV を書き出す］を押します", "advance": "click" }
+      ]
+    },
+    {
+      "id": "learned_notice", "title": "（学習）お知らせを作る", "phrases": ["学習したお知らせの作り方"], "related_action": null,
+      "steps": [
+        { "page": "notices", "target": "learned.notices.create", "say": "［お知らせを作る］を押します", "advance": "click" },
+        { "page": "notices", "target": "learned.notices.title", "say": "題名を入れます", "advance": "next" },
+        { "page": "notices", "target": "learned.notices.body", "say": "本文を入れます", "advance": "next" },
+        { "page": "notices", "target": "learned.notices.save", "say": "［保存する］を押します", "advance": "click" }
+      ]
+    },
+    {
+      "id": "learned_delete", "title": "（学習）お知らせを消す", "phrases": ["学習したお知らせの消し方"], "related_action": null,
+      "steps": [
+        { "page": "notices", "target": "learned.notices.delete", "say": "消したい行の［削除］を押します", "advance": "click" }
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "guide_id": "learned_export",
+      "steps": [
+        { "page": "reports", "target": "learned.reports.from", "say": "期間のはじめを入れます", "do": "fill", "param": "from" },
+        { "page": "reports", "target": "learned.reports.to", "say": "期間のおわりを入れます", "do": "fill", "param": "to" },
+        { "page": "reports", "target": "learned.reports.dept", "say": "部署を選びます", "do": "select", "param": "dept" },
+        { "page": "reports", "target": "learned.reports.csv", "say": "［CSV を書き出す］を押します", "do": "click" }
+      ],
+      "params": [
+        { "name": "from", "label": "期間のはじめ", "kind": "date", "required": true, "ask": "いつからの日報にしますか？" },
+        { "name": "to", "label": "期間のおわり", "kind": "date", "required": true, "ask": "いつまでの日報にしますか？" },
+        { "name": "dept", "label": "部署", "kind": "choice", "required": false, "ask": "どの部署にしますか？" }
+      ]
+    },
+    {
+      "guide_id": "learned_notice",
+      "steps": [
+        { "page": "notices", "target": "learned.notices.create", "say": "［お知らせを作る］を押します", "do": "click" },
+        { "page": "notices", "target": "learned.notices.title", "say": "題名を入れます", "do": "fill", "param": "title" },
+        { "page": "notices", "target": "learned.notices.body", "say": "本文を入れます", "do": "fill", "param": "body" },
+        { "page": "notices", "target": "learned.notices.save", "say": "［保存する］を押します", "do": "click" }
+      ],
+      "params": [
+        { "name": "title", "label": "題名", "kind": "text", "required": true, "ask": "お知らせの題名は何にしますか？" },
+        { "name": "body", "label": "本文", "kind": "text", "required": true, "ask": "本文に何を書きますか？" }
+      ]
+    },
+    {
+      "guide_id": "learned_delete",
+      "steps": [
+        { "page": "notices", "target": "learned.notices.delete", "say": "消したい行の［削除］を押します", "do": "click" }
+      ],
+      "params": []
     }
   ]
 }

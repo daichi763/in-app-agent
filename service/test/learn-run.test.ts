@@ -31,7 +31,7 @@ type Log = {
   pressing: boolean[]; locks: number; pressed: string[]; replays: { steps: Replayed; look: Looked }[]; prompts: LearnPrompt[]; given: Manifest[];
 };
 type Over = {
-  passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted>; openFails?: boolean; manifest?: Manifest; places?: (name: string) => number;
+  passport?: (open: number) => Promise<string>; scanFails?: (path: string, n: number) => boolean; draft?: () => Promise<Drafted>; openFails?: (pressing: boolean) => boolean; manifest?: Manifest; places?: (name: string) => number;
   /** What a page's scan lists. */
   buttons?: Record<string, ScanItem[]>;
   lock?: (n: number) => boolean;
@@ -59,7 +59,7 @@ function deps(over: Over = {}) {
       async open(pressing = false) {
         log.opens++;
         log.pressing.push(pressing);
-        if (over.openFails) throw new LearnRetry(LEARN_TEXT.noBrowser, "launch failed");
+        if (over.openFails?.(pressing)) throw new LearnRetry(LEARN_TEXT.noBrowser, "launch failed");
       },
       passport: () => (over.passport ? over.passport(log.opens) : passportFor("learn")),
       async scan(path) {
@@ -282,7 +282,7 @@ it("a stage counts as tried before it runs, so one cut off three times fails the
 
 it("a browser that cannot start is tried again later, then the run fails with the reason", async () => {
   await queue();
-  const { d, log } = deps({ openFails: true });
+  const { d, log } = deps({ openFails: () => true });
   expect(await learnStep(E, d, "shiftnote")).toBe("retry");
   expect(await learnStep(E, d, "shiftnote")).toBe("retry");
   expect(await learnStep(E, d, "shiftnote")).toBe("idle");
@@ -604,6 +604,33 @@ it("a page that cannot be pressed on three times is left out", async () => {
   await runAll(E, d);
   expect(log.pressed).toEqual(["#attendance 作る", "#attendance 作る", "#attendance 作る", "#reports 書き出す"]);
   expect([(await run()).status, log.prompts[0].text.includes('"形式"')]).toEqual(["done", true]);
+});
+
+it("a browser that cannot start, or a check that fails, ends the learning as before: no page and no run is to blame", async () => {
+  await queue();
+  const first = deps({ manifest: AGREED, buttons: { "#attendance": [item("作る")] }, openFails: (pressing) => pressing });
+  for (let i = 0; i < 3; i++) await learnStep(E, first.d, "shiftnote"); // the scans
+  expect([await learnStep(E, first.d, "shiftnote"), await learnStep(E, first.d, "shiftnote"), await learnStep(E, first.d, "shiftnote")]).toEqual(["retry", "retry", "idle"]);
+  expect(await run()).toMatchObject({ status: "failed", error: "ブラウザ機能を使えませんでした。" });
+
+  await queue();
+  const crash = () => {
+    throw new Error("browser crashed");
+  };
+  const second = deps({ manifest: AGREED, places: crash, draft: drafted([EXPORT], [EXPORT_RUN]) });
+  await runAll(E, second.d);
+  expect(await run()).toMatchObject({ status: "failed", error: "学習の途中で止まりました。" });
+  expect([second.log.opens, second.log.replays]).toEqual([6, []]); // three scans, then the check three times
+});
+
+it("the lists of places leave the row once the draft is made: a row has a limit", async () => {
+  await queue();
+  const { d } = deps({ manifest: AGREED, buttons: { "#attendance": [item("作る")] }, press: () => [item("題名")], draft: drafted([EXPORT], [EXPORT_RUN]) });
+  const lists = async () => Object.keys(JSON.parse((await env.DB.prepare("SELECT state FROM learn_runs").first<string>("state"))!)).filter((k) => k === "scans" || k === "explored");
+  for (let i = 0; i < 4; i++) await learnStep(E, d, "shiftnote"); // three scans, then the press
+  expect(await lists()).toEqual(["scans", "explored"]);
+  await learnStep(E, d, "shiftnote");
+  expect(await lists()).toEqual([]);
 });
 
 it("an allowed run is replayed as it is; the new draft only when it no longer does the same", async () => {

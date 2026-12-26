@@ -180,5 +180,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     serviceUrl,
     ttlSeconds: Number(process.env.PASSPORT_TTL_SECONDS || 600),
   });
+  // 通しの確認（e2e/learn.cjs）用: 届いた書き込みを1行ずつ出す。
+  if (process.env.LOG_WRITES) server.on("request", (req) => req.method !== "GET" && console.log(`${req.method} ${req.url}`));
   server.listen(port, () => console.log(`シフトノート（モック）: http://localhost:${port}  ミモのサービス: ${serviceUrl}`));
 }
